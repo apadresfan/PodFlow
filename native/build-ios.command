@@ -16,6 +16,8 @@ PLIST="ios/App/App/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :NSLocationAlwaysAndWhenInUseUsageDescription PodFlow requests location only while the app is in use for driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string PodFlow requests location only while the app is in use for driving mode." "$PLIST"
 ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
 if [[ -d "$ICON_DIR" ]]; then
+  # Remove obsolete generated icon images before writing the universal icon.
+  find "$ICON_DIR" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) -delete
   sips -s format png -z 1024 1024 ../podflow-icon-512.png --out "$ICON_DIR/AppIcon-1024.png" >/dev/null
   node --input-type=module -e 'import fs from "node:fs";fs.writeFileSync(process.argv[1],JSON.stringify({images:[{filename:"AppIcon-1024.png",idiom:"universal",platform:"ios",size:"1024x1024"}],info:{author:"xcode",version:1}},null,2))' "$ICON_DIR/Contents.json"
 fi
