@@ -11,7 +11,35 @@ npm install
 npm run build
 if [[ ! -d ios ]]; then npx cap add ios; fi
 npx cap sync ios
+# Install local plugin source into the generated Xcode project.
+cp PodFlowAudioPlugin.swift PodFlowBridgeViewController.swift ios/App/App/
+ruby - <<'RUBY'
+p='ios/App/App.xcodeproj/project.pbxproj'
+s=File.read(p)
+# Older Capacitor projects use explicit PBX source references; newer synchronized
+# groups automatically include Swift files.
+unless s.include?('PBXFileSystemSynchronizedRootGroup') || s.include?('PodFlowAudioPlugin.swift')
+  files=[['PodFlowAudioPlugin.swift','F10A00000000000000000001','F10A00000000000000000002'],['PodFlowBridgeViewController.swift','F10A00000000000000000003','F10A00000000000000000004']]
+  files.each do |name,ref,build|
+    s.sub!('/* End PBXFileReference section */', "#{ref} /* #{name} */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = #{name}; sourceTree = \"<group>\"; };\n/* End PBXFileReference section */") or abort 'Missing file references'
+    s.sub!('/* End PBXBuildFile section */', "#{build} /* #{name} in Sources */ = {isa = PBXBuildFile; fileRef = #{ref} /* #{name} */; };\n/* End PBXBuildFile section */") or abort 'Missing build references'
+    s.sub!(/(\w+ \/\* AppDelegate.swift \*\/[^\n]*,\n)/, "\\1\t\t\t\t#{ref} /* #{name} */,\n") or abort 'Missing App source group'
+    s.sub!(/(\w+ \/\* AppDelegate.swift in Sources \*\/[^\n]*,\n)/, "\\1\t\t\t\t#{build} /* #{name} in Sources */,\n") or abort 'Missing Sources phase'
+  end
+  File.write(p,s)
+end
+story='ios/App/App/Base.lproj/Main.storyboard'
+s=File.read(story)
+unless s.include?('PodFlowBridgeViewController')
+  s.sub!(/customClass="CAPBridgeViewController"[^>]*?(?=\/?>)/,'customClass="PodFlowBridgeViewController" customModule="App" customModuleProvider="target"') or abort 'Could not locate Capacitor bridge in Main.storyboard'
+  File.write(story,s)
+end
+RUBY
 PLIST="ios/App/App/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST" | grep -q 'audio'; then
+  /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST"
+fi
 /usr/libexec/PlistBuddy -c "Set :NSLocationWhenInUseUsageDescription PodFlow uses speed while open and charging to activate driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string PodFlow uses speed while open and charging to activate driving mode." "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :NSLocationAlwaysAndWhenInUseUsageDescription PodFlow requests location only while the app is in use for driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string PodFlow requests location only while the app is in use for driving mode." "$PLIST"
 ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
