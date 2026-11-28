@@ -11,6 +11,9 @@ npm install
 npm run build
 if [[ ! -d ios ]]; then npx cap add ios; fi
 npx cap sync ios
+PLIST="ios/App/App/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :NSLocationWhenInUseUsageDescription PodFlow uses speed while open and charging to activate driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string PodFlow uses speed while open and charging to activate driving mode." "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :NSLocationAlwaysAndWhenInUseUsageDescription PodFlow requests location only while the app is in use for driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string PodFlow requests location only while the app is in use for driving mode." "$PLIST"
 ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
 if [[ -d "$ICON_DIR" ]]; then
   sips -s format png -z 1024 1024 ../podflow-icon-512.png --out "$ICON_DIR/AppIcon-1024.png" >/dev/null
