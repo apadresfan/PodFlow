@@ -410,6 +410,45 @@ function extendAdDisclosures(ranges,record){
  });
 }
 
+
+function repeatAdBlocks(record,known,mode){
+ if(!record?.complete||mode==='conservative')return [];
+ const rows=(record.lines||[]).filter(l=>Number.isFinite(l.t)&&l.text&&!corruptAdText(l.text)).sort((a,b)=>a.t-b.t);
+ const legal=/\b(?:member fdic|fdic|safety information|results may vary|prescription required|terms apply)\b/i;
+ const sales=/\b(?:prescription treatment|intake form|direct deposit|cash bonus|account fees|savings rate|subscription plan|safety information|personalized care|promo code|free trial)\b/i;
+ const normalize=s=>s.toLowerCase().match(/[a-z0-9]+/g)||[];
+ const tokens=[];for(const row of rows)for(const w of normalize(row.text))tokens.push({w,t:row.t,row});
+ const index=new Map();for(let i=0;i+5<tokens.length;i++){if(tokens[i+5].t-tokens[i].t>14)continue;const k=tokens.slice(i,i+6).map(x=>x.w).join(' ');if(!index.has(k))index.set(k,[]);index.get(k).push(i)}
+ const out=[];
+ for(const seed of known){
+  if(!['High','Medium','Manual'].includes(seed.confidence)||seed.end-seed.start<24||seed.end-seed.start>210)continue;
+  const bins=new Map();
+  for(const [phrase,positions] of index){if(positions.length>12)continue;
+   for(const i of positions){const t=tokens[i].t;if(t<seed.start||t>seed.end-2)continue;
+    for(const j of positions){const u=tokens[j].t;if(Math.abs(u-t)<seed.end-seed.start+10)continue;const d=u-t,b=Math.round(d/4);for(const key of [b-1,b,b+1]){if(!bins.has(key))bins.set(key,[]);bins.get(key).push({t,u,d,phrase})}}
+   }
+  }
+  const ranked=[...bins.values()].sort((x,y)=>y.length-x.length);const accepted=[];
+  for(const hits of ranked){const unique=new Set(hits.map(h=>h.phrase));if(unique.size<6)continue;
+   const ds=hits.map(h=>h.d).sort((x,y)=>x-y),d=ds[Math.floor(ds.length/2)],matched=hits.filter(h=>Math.abs(h.d-d)<=5);
+   if(new Set(matched.map(h=>h.phrase)).size<6||accepted.some(v=>Math.abs(v-d)<12))continue;
+   const first=Math.min(...matched.map(h=>h.u)),last=Math.max(...matched.map(h=>h.u)),span=last-first;
+   if(span<Math.max(20,(seed.end-seed.start)*.45))continue;
+   let start=seed.start+d,end=seed.end+d;
+   const near=rows.filter(l=>l.t>=start-5&&l.t<=end+7);
+   if(near.filter(l=>sales.test(l.text)).length<3)continue;
+   const opening=near.find(l=>Math.abs(l.t-start)<=5&&/^(?:is your|are you|do you|have you|does your|ever wonder|one of the|imagine|if you're)/i.test(l.text));
+   if(opening)start=opening.t;else start=Math.max(start,first-4);
+   const closing=near.filter(l=>l.t>=end-9&&legal.test(l.text)).at(-1);
+   if(closing){const next=rows.find(l=>l.t>closing.t);end=Number.isFinite(closing.end)?closing.end:Math.min(closing.t+4,next?.t??Infinity)}else end=Math.min(end,last+6);
+   if(end-start<20||end>record.duration||start<0||known.some(r=>Math.min(r.end,end)-Math.max(r.start,start)>5)||out.some(r=>Math.min(r.end,end)-Math.max(r.start,start)>5))continue;
+   if(!closing||!opening)continue;
+   accepted.push(d);out.push({start,end,confidence:'Medium',reason:'Repeated advertising transcript with matching opening and disclosure',repeatEvidence:unique.size});
+  }
+ }
+ return out;
+}
+
 function inferredAdBridges(ranges,record,mode){
  if(!record?.complete||mode==='conservative')return ranges;
  const rows=(record.lines||[]).filter(l=>Number.isFinite(l.t)&&l.text).sort((a,b)=>a.t-b.t);
@@ -519,6 +558,7 @@ function transcriptRepairChunks(record){
   const t=rows[i].t, start=Math.max(0,Math.floor(t/15)*15),end=Math.min(duration,Math.max(start+15,Math.min(t+45,rows[i+1]?.t??t+15)));
   for(let p=start;p<end;p+=15)out.add(p);
  }
+ for(let i=1;i<rows.length;i++){const prev=rows[i-1],next=rows[i],end=Number.isFinite(prev.end)?prev.end:prev.t+5;if(next.t-end>=15&&next.t-end<=75){for(let t=Math.ceil(end/15)*15;t+15<=next.t;t+=15)if(!(record?.repairSuccess||[]).includes(t))out.add(t)}}
  for(const t of record?.repairAttempts||[])if(Number.isFinite(t)&&t>=0&&t<duration&&!(record?.repairSuccess||[]).includes(t))out.add(t);
  return [...out].sort((a,b)=>a-b);
 }
@@ -696,7 +736,7 @@ function changeAdSensitivity(value){S.settings.adSensitivity=value;save();if(adR
 function syncNativeCommercials(){if(!audio.nativeSkips)return;const ranges=[...(S.settings.adSkip&&adEpisode===S.current?adRanges.filter(r=>!(adBypass?.id===S.current&&r.start===adBypass.start)).map(r=>({...r,kind:'ad'})):[]),...(S.settings.silenceTrim&&silenceEpisode===S.current?silenceRanges.map(r=>({...r,kind:'silence'})):[])];audio.nativeSkips(ranges)}
 
 function adStatus(){const live=$('adLiveStatus');if(live)live.textContent=adAnalysisStatus+' · '+universalStatus+' · '+semanticStatus+' · '+adProgress+'% · '+adRanges.length+' verified / '+adCandidates.length+' candidate breaks';const list=$('adLiveRanges');if(list)list.innerHTML=adRanges.length?adRanges.map(r=>'<p>'+fmt(r.start)+'–'+fmt(r.end)+' · '+esc(r.reason||'Commercial')+'</p>').join(''):adCandidates.length?'<p>Candidate breaks exist, but the recording is not verified. Automatic skipping is blocked.</p>':'<p>No verified breaks yet.</p>';const el=$('adStatus');if(!el)return;el.hidden=!S.settings.adSkip||!S.current;el.textContent=transcriptJob?.id===S.current?'✦ Analyzing '+adProgress+'% · '+adRanges.length+' breaks':adEpisode===S.current&&adRanges.length?'✦ Ad skip on · '+adRanges.length+' detected break'+(adRanges.length===1?'':'s'):'✦ Ad skip on · '+(semanticJob?.id===S.current?semanticStatus:semanticStatus.startsWith('AI classifier unavailable')?semanticStatus:adAnalysisStatus);const undo=$('adUndo');if(undo)undo.hidden=!(adUndo?.id===S.current);drawSmartTimeline()}
-function setAdRecord(id,record){if(id!==S.current)return;adEpisode=id;adRecord=record;adProgress=record?.complete?100:Math.min(99,Math.floor((record?.completedChunks?.length||0)*15/Math.max(1,record?.duration||S.episodes[id]?.length||Infinity)*100));const legacy=[...detectCommercials(record),...nonprofitAds(record)].map(r=>({...r,confidence:r.reason==='Sponsor and return cues'?'High':'Medium'}));const base=[...legacy.filter(r=>S.settings.adSensitivity!=='conservative'||r.confidence==='High'),...contextualAds(record,id),...promotionalAds(record),...manualRanges(id).map(r=>({...r,confidence:'Manual'}))];const U=window.PodFlowUniversal;const fused=U&&record?U.fuse(record,semanticWindows(record),universalProfile,S.settings.adSensitivity||'balanced'):[];let combined=continuityAdRanges(extendAdDisclosures(joinCommercialBreaks([...base,...solutionPromotions(record,base),...semanticRanges(record),...serviceAdBlocks(record),...offerNarratives(record),...robustAdNarratives(record),...fused,...universalMatches],record),record),record);const refined=U?U.refine(combined.filter(r=>r.confidence!=='Manual'&&r.reason!=='Marked by you'),record,universalProfile):combined;const connected=inferredAdBridges(refined,record,S.settings.adSensitivity||'balanced');adCandidates=U?U.applyFeedback(connected,manualRanges(id),feedbackFor(id)):connected;adRanges=record&&playbackAudioKey&&record.audioKey===playbackAudioKey?adCandidates:manualRanges(id);syncNativeCommercials();if(record&&(!playbackAudioKey||record.audioKey!==playbackAudioKey)){adAnalysisStatus='Transcript audio not verified — regenerate from download';adStatus();drawSmartTimeline();return;}adAnalysisStatus=record?.complete?(adRanges.length?'Analysis complete':'Analysis complete — no ads detected'):record?.completedChunks?.length?'Analyzed '+fmt(record.completedChunks.length*15)+' of audio':'Waiting for timed transcript';adStatus();drawSmartTimeline()}
+function setAdRecord(id,record){if(id!==S.current)return;adEpisode=id;adRecord=record;adProgress=record?.complete?100:Math.min(99,Math.floor((record?.completedChunks?.length||0)*15/Math.max(1,record?.duration||S.episodes[id]?.length||Infinity)*100));const legacy=[...detectCommercials(record),...nonprofitAds(record)].map(r=>({...r,confidence:r.reason==='Sponsor and return cues'?'High':'Medium'}));const base=[...legacy.filter(r=>S.settings.adSensitivity!=='conservative'||r.confidence==='High'),...contextualAds(record,id),...promotionalAds(record),...manualRanges(id).map(r=>({...r,confidence:'Manual'}))];const U=window.PodFlowUniversal;const fused=U&&record?U.fuse(record,semanticWindows(record),universalProfile,S.settings.adSensitivity||'balanced'):[];let combined=continuityAdRanges(extendAdDisclosures(joinCommercialBreaks([...base,...solutionPromotions(record,base),...semanticRanges(record),...serviceAdBlocks(record),...offerNarratives(record),...robustAdNarratives(record),...fused,...universalMatches],record),record),record);const refined=U?U.refine(combined.filter(r=>r.confidence!=='Manual'&&r.reason!=='Marked by you'),record,universalProfile):combined;const connected=inferredAdBridges(refined,record,S.settings.adSensitivity||'balanced');const repeated=repeatAdBlocks(record,[...connected,...manualRanges(id).map(r=>({...r,confidence:'Manual'}))],S.settings.adSensitivity||'balanced');adCandidates=U?U.applyFeedback(mergeAdRanges([...connected,...repeated]),manualRanges(id),feedbackFor(id)):mergeAdRanges([...connected,...repeated]);adRanges=record&&playbackAudioKey&&record.audioKey===playbackAudioKey?adCandidates:manualRanges(id);syncNativeCommercials();if(record&&(!playbackAudioKey||record.audioKey!==playbackAudioKey)){adAnalysisStatus='Transcript audio not verified — regenerate from download';adStatus();drawSmartTimeline();return;}adAnalysisStatus=record?.complete?(adRanges.length?'Analysis complete':'Analysis complete — no ads detected'):record?.completedChunks?.length?'Analyzed '+fmt(record.completedChunks.length*15)+' of audio':'Waiting for timed transcript';adStatus();drawSmartTimeline()}
 async function prepareAdScan(id=S.current,force=false){if(!S.settings.adSkip||!id||!S.episodes[id])return;if(!playbackAudioKey){adGeneration++;adEpisode=id;adRecord=null;adRanges=[];adCandidates=[];adProgress=0;adAnalysisStatus='Waiting for matching audio — tap Prepare matching audio and analyze';syncNativeCommercials();adStatus();drawSmartTimeline();return;}const token=++adGeneration;adEpisode=id;adRecord=null;adProgress=0;adRanges=manualRanges(id);adAnalysisStatus='Checking actual audio transcript…';adStatus();let rec=transcriptJob?.id===id?transcriptJob.record:await storedTranscript(id);if(token!==adGeneration||S.current!==id||!S.settings.adSkip)return;
 if(rec?.source!=='AI-generated'||rec.audioKey!==playbackAudioKey)rec=null;// Matching recording identity is authoritative; feed/player duration estimates can differ.
 if(force&&transcriptJob?.id!==id)rec=null;if(rec?.complete&&new Set((rec.lines||[]).filter(l=>l.t!=null).map(l=>l.t)).size<2)rec=null;
