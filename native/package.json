@@ -1,6 +1,6 @@
 {
   "name": "podflow-native",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "private": true,
   "scripts": {
     "build": "node prepare.mjs",
