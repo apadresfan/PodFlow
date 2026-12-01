@@ -169,7 +169,13 @@
  // Recognize host-read retail spots from a shop destination, repeated brand mentions,
  // and independent product/price evidence, even when ASR misspells the URL.
  function retailBreaks(record){
-  if(!record?.complete)return [];
+  if(!record?.lines?.length)return [];
+  const done=new Set(record.completedChunks||[]);
+  const covered=(start,end)=>{
+   if(record.complete)return true;
+   for(let t=Math.floor(start/15)*15;t<end;t+=15)if(!done.has(t))return false;
+   return true;
+  };
   const rows=(record.lines||[]).filter(r=>Number.isFinite(r.t)&&r.text).sort((a,b)=>a.t-b.t);
   const failed=(record.repairAttempts||[]).filter(t=>!(record.repairSuccess||[]).includes(t));
   const destination=/\b(?:download|shop|visit|go to|head to|order at)\b.*(?:\bapp\b|(?:\.| dot )(?:com|net|co|shop)\b)/i;
@@ -178,7 +184,11 @@
   const story=/\b(?:the police|detectives|the victim|the suspect|this guy|the investigation|welcome back|back to (?:our|the) (?:story|show|case))\b/i;
   const tail=/^(?:get free shipping|now available|(?:and )?when .*asks? you where|let them know|(?:and )?terms apply|dot com|for the holidays|that.s (?:[a-z]-){2}|offer ends|restrictions apply|use code)\b/i;
   const endOf=i=>Math.min(Number.isFinite(rows[i].end)?rows[i].end:(rows[i+1]?.t??rows[i].t),rows[i+1]?.t??Infinity);
-  const clean=i=>endOf(i)>rows[i].t&&endOf(i)-rows[i].t<=16&&!failed.some(t=>t<endOf(i)&&t+15>rows[i].t);
+  const clean=i=>{
+   const row=rows[i],end=endOf(i),duration=end-row.t;
+   const sparse=duration>=10&&row.text.trim().split(/\s+/).length/duration<1.15;
+   return duration>0&&duration<=16&&!sparse&&covered(row.t,end)&&!failed.some(t=>t<end&&t+15>row.t);
+  };
   const adjacent=(i,j)=>rows[j].t-endOf(i)<=2.5&&clean(i)&&clean(j);
   const ignored=/^(?:the|when|then|they|with|there|these|everything|plus|from|what|this|that|your|we|our|and|for|you|but|get|stock|download|head|shop|every|winter|summer|holiday|products|make|now|cashmere|premium|quality)$/i;
   const out=[];
@@ -208,7 +218,7 @@
     if(story.test(line)||!(tail.test(line)||tagline))break;
     last=j;
    }
-   if(endOf(last)-rows[start].t<20)continue;
+   if(endOf(last)-rows[start].t<20||!covered(rows[start].t,endOf(last)))continue;
    const r={start:rows[start].t,end:endOf(last),reason:'Host-read product endorsement with shopping destination',confidence:'High'};
    const prev=out.at(-1);
    if(prev&&Math.abs(r.start-prev.end)<=2.5&&!rows.some(l=>l.t>=prev.end&&l.t<r.start))prev.end=r.end;

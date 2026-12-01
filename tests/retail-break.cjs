@@ -34,7 +34,7 @@ const record={lines,complete:true,audioKey:'recording',duration:3278,source:'AI-
  semantic:{scores:{'1860:1886.04':.91859,'1910.6:1934.96':.96798,'1935:1964.5':.77968}}};
 const source=fs.readFileSync(require.resolve('../app.js'),'utf8');
 function runDetector(rec){
- const ctx=vm.createContext({window:{PodFlowUniversal},S:{current:'episode',settings:{adSensitivity:'balanced'},episodes:{}},
+ const ctx=vm.createContext({window:{PodFlowUniversal},fmt:String,S:{current:'episode',settings:{adSensitivity:'balanced'},episodes:{}},
   playbackAudioKey:'recording',universalMatches:[],universalProfile:null,
   adStatus(){},drawSmartTimeline(){},syncNativeCommercials(){}});
  for(const name of ['setAdRecord','detectCommercials','nonprofitAds','contextualAds','promotionalAds','manualRanges',
@@ -67,4 +67,24 @@ test('a short spoken return between spots stays playable',()=>{
  const ranges=runDetector({...record,lines:withReturn});
  assert.equal(ranges.length,2);
  assert.ok(!ranges.some(r=>r.start<=1893&&r.end>1893));
+});
+
+test('partial offline transcript triggers a playback skip up to the damaged closing',()=>{
+ const damaged=lines.filter(l=>l.t<1950||l.t>=1965).map(l=>l.t===1947.72?{...l,end:1949.96}:l).concat({t:1950,end:1965,text:'dot com terms of life.'}).sort((a,b)=>a.t-b.t);
+ const partial={...record,complete:false,completedChunks:Array.from({length:30},(_,i)=>1725+15*i),semantic:undefined,lines:damaged};
+ const ranges=runDetector(partial);
+ const spot=ranges.find(r=>r.start===1836);
+ assert.equal(spot?.end,1949.96,JSON.stringify(ranges));
+ const audio=new EventTarget();
+ Object.assign(audio,{src:'local',currentTime:1836.12,duration:3278});
+ const ctx=vm.createContext({audio,adRanges:ranges,adEpisode:'episode',S:{current:'episode',settings:{adSkip:true}},
+  playbackAudioKey:'recording',adBypass:null,save(){},statSkip(){},persistPosition(){},adStatus(){},toast(){},fmt:String});
+ vm.runInContext(source.slice(source.indexOf('function logCommercialSeek'),source.indexOf('function undoCommercial')),ctx);
+ ctx.maybeSkipCommercial();
+ assert.equal(audio.currentTime,1949.96);
+ audio.dispatchEvent(new Event('seeked'));
+ assert.equal(ctx.S.commercialSeekHistory.at(-1).status,'landed');
+ assert.equal(runDetector({...partial,lines}).find(r=>r.start===1836)?.end,1956.12);
+ const gap={...partial,completedChunks:partial.completedChunks.filter(t=>t!==1860)};
+ assert.ok(!PodFlowUniversal.reconcileRetail([],gap).some(r=>r.start<1860&&r.end>1875));
 });
