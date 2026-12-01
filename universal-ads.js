@@ -94,6 +94,78 @@
   for(let i=0;i<windows.length;i++){const w=windows[i],s=scores[w.start+':'+w.end],text=w.text||'',p=(text.match(new RegExp(promo.source,'gi'))||[]).length,link=url.test(text),prior=windows[i-1],topic=prior?similarity(words(prior.text),words(text))<.10:false,acoustic=changes.some(c=>Math.abs(c.t-w.start)<=3||Math.abs(c.t-w.end)<=3),strong=Number.isFinite(s)&&s>=(mode==='conservative'?.86:mode==='aggressive'?.65:.74)&&(p>=2||link),weak=Number.isFinite(s)&&s>=(mode==='conservative'?.75:mode==='aggressive'?.49:.60)&&(p>=2||link||(topic&&acoustic));if(returnCue.test(text)||(!strong&&!weak)){flush();continue}if(run.length&&w.start-run[run.length-1].w.end>6)flush();run.push({w,strong});}flush();return out;
  }
  function refine(ranges,record,profile){const rows=(record?.lines||[]).filter(l=>Number.isFinite(l.t)&&l.text),changes=transitions(profile),out=[];for(const r of ranges){let start=r.start,end=r.end;const before=rows.filter(l=>Number.isFinite(l.end)&&l.end<=start&&start-l.end<=1.5).at(-1),after=rows.find(l=>l.t>=end&&l.t-end<=1.5);const near=(t)=>changes.filter(c=>Math.abs(c.t-t)<=.65).sort((a,b)=>Math.abs(a.t-t)-Math.abs(b.t-t))[0];const s=near(start),e=near(end);if(s&&s.t>=start&&s.t-start<=.65)start=s.t;if(e&&e.t<=end&&end-e.t<=.65)end=e.t;if(before)start=Math.max(start,before.end);if(after)end=Math.min(end,after.t);out.push({...r,start,end,boundary:'Acoustic cross-check; approximate'});}return out.filter(r=>r.end>r.start)}
+ // Review both edges of a candidate against contiguous speech and the topic of the pitch.
+ function wholeBreaks(ranges,record,profile,mode){
+  if(!record?.complete||!ranges.length)return ranges;
+  const rows=(record.lines||[]).filter(l=>Number.isFinite(l.t)&&l.text).sort((a,b)=>a.t-b.t);
+  const failed=(record.repairAttempts||[]).filter(t=>!(record.repairSuccess||[]).includes(t));
+  const changes=transitions(profile);
+  const pitch=/\b(?:your first|free trial|promo code|use code|sign up|try it|order today|our sponsor|today.s sponsor|sponsored by|brought to you by|subscription|free shipping|terms apply|member fdic|restrictions apply|results may vary|prescription required|offer ends|safety information)\b/i;
+  const hook=/^(?:ever (?:wish|wonder)|are you|do you|is your|imagine|tired of|looking for|one of the|what if)\b/i;
+  const story=/\b(?:welcome back|back to (?:our|the) (?:episode|interview|story|case)|before the break|to this day|the detectives|the investigation)\b/i;
+  const stopWords=new Set(['people','first','about','today','money','thing','things','would','could','really','every','there','where','something','never','other']);
+  function tokens(text){return [...words(text)].filter(w=>!stopWords.has(w))}
+  function usable(row){
+   return row&&Number.isFinite(row.end)&&row.end>row.t&&row.end-row.t<=16&&
+    !failed.some(t=>t<row.end&&t+15>row.t)&&!/(.{1,12})\1{12,}/i.test(row.text);
+  }
+  function pauseEdge(left,right,fallback){
+   if(!usable(left)||!right||right.t<=left.end||right.t-left.end>1.5)return fallback;
+   return changes.filter(c=>c.t>=left.end&&c.t<=right.t).sort((a,b)=>b.strength-a.strength)[0]?.t??fallback;
+  }
+  const result=[];
+  const candidates=[];
+  for(const range of ranges){
+   if(range.confidence==='Manual'||range.reason==='Marked by you'||range.inferredGap){candidates.push(range);continue}
+   let start=range.start,active=true,hasPitch=false;
+   for(const row of rows){
+    if(row.t<range.start-.25||row.t>=range.end-.25)continue;
+    if(active&&hasPitch&&story.test(row.text)){
+     candidates.push({...range,start,end:row.t});
+     active=false;hasPitch=false;
+    }else if(!active&&/\b(?:our sponsor|today.s sponsor|sponsored by|brought to you by)\b/i.test(row.text)){
+     start=row.t;active=true;
+    }
+    if(active&&pitch.test(row.text))hasPitch=true;
+   }
+   if(active)candidates.push({...range,start});
+  }
+  for(const seed of candidates){
+   const r={...seed};
+   if(r.confidence==='Manual'||r.reason==='Marked by you'||r.inferredGap){result.push(r);continue}
+   const inside=rows.filter(l=>l.t>=r.start-.25&&l.t<r.end-.25);
+   const anchor=inside.findIndex(l=>pitch.test(l.text));
+   if(anchor<0){result.push(r);continue}
+   const topic=new Set(inside.slice(anchor,anchor+7).flatMap(l=>tokens(l.text)));
+   const related=l=>tokens(l.text).some(w=>topic.has(w));
+   let first=rows.findIndex(l=>l.t>=r.start-.25);
+   let j=first-1,edge=r.start;
+   while(j>=0&&usable(rows[j])&&edge-rows[j].end<=1.5&&rows[j].end<=edge+.5&&r.start-rows[j].t<=28){
+    const l=rows[j];
+    if(story.test(l.text)||!(pitch.test(l.text)||related(l)))break;
+    if(hook.test(l.text)||pitch.test(l.text)){
+     r.start=pauseEdge(rows[j-1],l,l.t);
+     break;
+    }
+    edge=l.t;j--;
+   }
+   let next=rows.findIndex(l=>l.t>=r.end-.25);
+   const originalEnd=r.end;
+   while(next>=0&&next<rows.length){
+    const l=rows[next];
+    if(!usable(l)||l.t-r.end>1.5||l.end<=r.end||l.end-originalEnd>30||story.test(l.text)||!pitch.test(l.text))break;
+    r.end=l.end;next++;
+   }
+   if(next>0&&rows[next]&&Math.abs(rows[next-1].end-r.end)<=.5)r.end=pauseEdge(rows[next-1],rows[next],r.end);
+   const prev=result.at(-1);
+   if(prev&&prev.confidence!=='Manual'&&prev.reason!=='Marked by you'&&r.start<=prev.end+.05&&
+      !failed.some(t=>t<r.start+1&&t+15>prev.end-1)){
+    prev.end=Math.max(prev.end,r.end);
+    prev.reason='Consecutive commercial pitches in continuous transcript';
+   }else result.push(r);
+  }
+  return result;
+ }
  function applyFeedback(ranges,corrections,rejections){let out=ranges.filter(r=>!(rejections||[]).some(x=>Math.min(x.end,r.end)-Math.max(x.start,r.start)>Math.min(r.end-r.start,x.end-x.start)*.35));for(const c of corrections||[]){out=out.filter(r=>Math.min(r.end,c.end)<=Math.max(r.start,c.start));out.push({...c,confidence:'Manual'})}return out.sort((a,b)=>a.start-b.start)}
- root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,applyFeedback};
+ root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,applyFeedback};
 })(typeof self!=='undefined'?self:globalThis);
