@@ -166,6 +166,78 @@
   }
   return result;
  }
+ // Recognize host-read retail spots from a shop destination, repeated brand mentions,
+ // and independent product/price evidence, even when ASR misspells the URL.
+ function retailBreaks(record){
+  if(!record?.complete)return [];
+  const rows=(record.lines||[]).filter(r=>Number.isFinite(r.t)&&r.text).sort((a,b)=>a.t-b.t);
+  const failed=(record.repairAttempts||[]).filter(t=>!(record.repairSuccess||[]).includes(t));
+  const destination=/\b(?:download|shop|visit|go to|head to|order at)\b.*(?:\bapp\b|(?:\.| dot )(?:com|net|co|shop)\b)/i;
+  const product=/\b(?:essentials|premium materials|priced|similar brands|quality|compare products|verified|rewards|every purchase|reviews|free shipping|returns|sweaters|collection|order|discount)\b|\$\s*\d/i;
+  const opener=/^(?:(?:this |the )?(?:winter|summer|spring|fall|holiday|back.to.school)\b|(?:if you.re|are you|looking for|ever wish|when it comes to|imagine)\b)/i;
+  const story=/\b(?:the police|detectives|the victim|the suspect|this guy|the investigation|welcome back|back to (?:our|the) (?:story|show|case))\b/i;
+  const tail=/^(?:get free shipping|now available|(?:and )?when .*asks? you where|let them know|(?:and )?terms apply|dot com|for the holidays|that.s (?:[a-z]-){2}|offer ends|restrictions apply|use code)\b/i;
+  const endOf=i=>Math.min(Number.isFinite(rows[i].end)?rows[i].end:(rows[i+1]?.t??rows[i].t),rows[i+1]?.t??Infinity);
+  const clean=i=>endOf(i)>rows[i].t&&endOf(i)-rows[i].t<=16&&!failed.some(t=>t<endOf(i)&&t+15>rows[i].t);
+  const adjacent=(i,j)=>rows[j].t-endOf(i)<=2.5&&clean(i)&&clean(j);
+  const ignored=/^(?:the|when|then|they|with|there|these|everything|plus|from|what|this|that|your|we|our|and|for|you|but|get|stock|download|head|shop|every|winter|summer|holiday|products|make|now|cashmere|premium|quality)$/i;
+  const out=[];
+  for(let i=0;i<rows.length;i++){
+   if(!destination.test(rows[i].text)||!clean(i))continue;
+   let first=i;
+   while(first>0&&rows[i].t-rows[first-1].t<=95&&adjacent(first-1,first)&&!destination.test(rows[first-1].text)&&!story.test(rows[first-1].text))first--;
+   const mentions=new Map();
+   for(let j=first;j<i;j++){
+    for(const word of new Set(rows[j].text.match(/\b[A-Z][A-Za-z]{2,}\b/g)||[])){
+     if(ignored.test(word))continue;
+     const list=mentions.get(word)||[];list.push(j);mentions.set(word,list);
+    }
+   }
+   const brand=[...mentions.entries()].filter(([,hits])=>hits.length>=3).sort((a,b)=>b[1].length-a[1].length)[0];
+   if(!brand)continue;
+   let start=brand[1][0];
+   if(rows.slice(start,i+1).filter(r=>product.test(r.text)).length<3)continue;
+   for(let j=start;j>=first&&rows[start].t-rows[j].t<=10;j--){
+    if(opener.test(rows[j].text)){start=j;break}
+   }
+   let last=i;
+   const brandLetters=brand[0].toLowerCase();
+   for(let j=i+1;j<rows.length&&rows[j].t-rows[i].t<=20&&adjacent(j-1,j);j++){
+    const line=rows[j].text;
+    const tagline=line.toLowerCase().replace(/[^a-z]/g,'').startsWith(brandLetters)&&line.split(/\s+/).length<=7;
+    if(story.test(line)||!(tail.test(line)||tagline))break;
+    last=j;
+   }
+   if(endOf(last)-rows[start].t<20)continue;
+   const r={start:rows[start].t,end:endOf(last),reason:'Host-read product endorsement with shopping destination',confidence:'High'};
+   const prev=out.at(-1);
+   if(prev&&Math.abs(r.start-prev.end)<=2.5&&!rows.some(l=>l.t>=prev.end&&l.t<r.start))prev.end=r.end;
+   else out.push(r);
+  }
+  return out;
+ }
+ function reconcileRetail(ranges,record){
+  const result=ranges.map(r=>({...r}));
+  const spots=retailBreaks(record);
+  for(const [index,spot] of spots.entries()){
+   let start=spot.start,end=spot.end;
+   for(let i=result.length-1;i>=0;i--){
+    const r=result[i];
+    if(r.confidence==='Manual'||r.reason==='Marked by you'||r.end<=start||r.start>=end)continue;
+    start=Math.min(start,r.start);
+    // A coarse classifier window can straddle the first sentence back in the story.
+    const after=(record.lines||[]).filter(l=>l.t>=spot.end&&l.t<r.end).sort((a,b)=>a.t-b.t);
+    const narrative=after.length&&after[0].t-spot.end<=2.5&&/\b(?:this guy|the police|detectives|the suspect|the victim|welcome back|back to (?:the|our) (?:story|case|show))\b/i.test(after[0].text);
+    const following=spots[index+1];
+    const spansReturn=following&&following.start>spot.end&&r.end>=following.start&&
+     after.some(l=>l.t<following.start);
+    if(!spansReturn&&(!narrative||r.end-spot.end>15))end=Math.max(end,r.end);
+    result.splice(i,1);
+   }
+   result.push({...spot,start,end});
+  }
+  return result.sort((a,b)=>a.start-b.start);
+ }
  function applyFeedback(ranges,corrections,rejections){let out=ranges.filter(r=>!(rejections||[]).some(x=>Math.min(x.end,r.end)-Math.max(x.start,r.start)>Math.min(r.end-r.start,x.end-x.start)*.35));for(const c of corrections||[]){out=out.filter(r=>Math.min(r.end,c.end)<=Math.max(r.start,c.start));out.push({...c,confidence:'Manual'})}return out.sort((a,b)=>a.start-b.start)}
- root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,applyFeedback};
+ root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,reconcileRetail,applyFeedback};
 })(typeof self!=='undefined'?self:globalThis);
