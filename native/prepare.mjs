@@ -1,6 +1,7 @@
 import {mkdir,copyFile,readFile,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {patchSpeech} from './speech-patch.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url)), root=path.dirname(dir), www=path.join(dir,'www');
 await mkdir(www,{recursive:true});
 for(const name of ['index.html','app.js','sw.js','manifest.json','icon.svg','podflow-icon.png','podflow-icon-512.png','transcribe-worker.js','ad-worker.js','universal-ads.js']) await copyFile(path.join(root,name),path.join(www,name));
@@ -8,11 +9,12 @@ let html=await readFile(path.join(www,'index.html'),'utf8');
 html=html.replace(/<span class="app-version"[^>]*>[^<]*<\/span>/,'<span class="app-version" aria-label="Native version 4.0.21">v4.0.21 Native</span>');
 html=html.replace('</style>',"\nbody.driving{overflow:hidden;background:#141120}body.driving .player,body.driving .full-player,body.driving .shell{display:none!important}body.driving .drive{position:fixed;inset:0;display:flex;flex-direction:column;align-items:stretch;justify-content:center;gap:clamp(12px,3vh,28px);padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));overflow:auto;text-align:center;z-index:30;background:linear-gradient(160deg,#38275a,#141120 70%)}.drive h1{font-size:clamp(21px,4vw,32px)}.drive h2{font-size:clamp(20px,4vw,34px);overflow-wrap:anywhere}.drive .controls{display:grid;grid-template-columns:1fr 1.2fr 1fr;gap:10px;max-width:800px;width:100%;margin:0 auto}.drive .controls button{font-size:clamp(19px,5vw,34px);padding:12px 5px;min-height:100px;border:2px solid #a889d2;border-radius:20px;line-height:1.25}.drive .controls #drivePlay{background:#e4c5ff;color:#211331;font-weight:800}.drive>button{font-size:18px;min-height:52px;padding:12px}.drive #nativeDriveStatus{color:#dcc8f4;font-size:14px}.drive .drive-next{background:#35284d;color:#fff}.drive .drive-exit{background:transparent;color:#ddd;border-color:#716480}@media(orientation:landscape) and (max-height:500px){body.driving .drive{gap:6px;padding:10px 20px}.drive .controls button{min-height:70px}.drive>button{min-height:38px;padding:5px}.drive h1{font-size:18px}.drive h2{font-size:20px}}\n"+'</style>');
 html=html.replace(/<div class="drive">[\s\S]*?<\/div><footer/,"<div class=\"drive\"><h1>Driving mode</h1><p id=\"nativeDriveStatus\">Driving mode</p><h2 id=\"driveTitle\">Nothing playing</h2><div class=\"controls\"><button onclick=\"skip(-1)\" aria-label=\"Skip backward\">↶<br>Back</button><button class=\"primary\" onclick=\"togglePlay()\" id=\"drivePlay\">Play</button><button onclick=\"skip(1)\" aria-label=\"Skip forward\">↷<br>Forward</button></div><button class=\"drive-next\" onclick=\"if(S.queue.length)playEpisode(S.queue[0]);else toast('Queue is empty')\">Next episode</button><button class=\"drive-exit\" onclick=\"drive(false)\">Exit driving mode</button></div><footer");
-html=html.replace('<script src="app.js','<script src="native-audio.js"></script><script src="app.js');
+html=html.replace('<script src="app.js','<script src="native-audio.js"></script><script src="native-speech.js"></script><script src="app.js');
 html=html.replace('</body>','<script src="native-driving.js"></script></body>');
 await writeFile(path.join(www,'index.html'),html);
 await copyFile(path.join(dir,'native-driving.js'),path.join(www,'native-driving.js'));
 await copyFile(path.join(dir,'native-audio.js'),path.join(www,'native-audio.js'));
+await copyFile(path.join(dir,'native-speech.js'),path.join(www,'native-speech.js'));
 let js=await readFile(path.join(www,'app.js'),'utf8');
 js=js.replace("audio=$('audio')","audio=window.PodFlowNativeAudio||$('audio')");
 js=js.replace("function mediaMeta(e){","function mediaMeta(e){if(audio.nativeMetadata){audio.nativeMetadata({title:e?.title||'PodFlow',artist:S.shows[e?.show]?.title||'PodFlow',back:S.settings.back,forward:S.settings.forward});return}");
@@ -23,5 +25,6 @@ if(!js.includes(marker))throw Error('Offline readiness implementation changed; r
 js=js.replace(marker,"if(window.Capacitor?.isNativePlatform?.()){offlineReady=true}else if('caches'in window){const c=await caches.open(");
 js=js.replace("if('serviceWorker'in navigator&&location.protocol.startsWith('http'))","if(!window.Capacitor?.isNativePlatform?.()&&'serviceWorker'in navigator&&location.protocol.startsWith('http'))");
 js=js.replace("offlineReady?'✓ App saved'","offlineReady?(window.Capacitor?.isNativePlatform?.()?'✓ App bundled':'✓ App saved')");
+js=patchSpeech(js);
 await writeFile(path.join(www,'app.js'),js);
 console.log('PodFlow 4.0.21 native web assets prepared.');

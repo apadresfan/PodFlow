@@ -34,3 +34,12 @@ Run `bash native/install-updater.command` once from the repository root. This cr
 
 ## Automatic driving mode (3.3)
 Enable in Settings while parked and grant While Using location access. Requires the app open, charging detected by iOS, and two valid GPS readings over 2 mph. Stops immediately on loss of charging (next 3-second poll), or after 90 seconds without valid movement; stays on through short stops. Manual exit suppresses auto reentry until stationary/unplugged. Manual driving mode also keeps the screen awake while foregrounded. No background location, location storage or transmission. Charging includes wireless power; iOS does not reliably distinguish cable from wireless with this API. This cannot launch the app or unlock an already locked device. GPS and wake behavior need real iPhone testing. Use controls only when safe/parked.
+
+## Apple speech recognition for ad detection
+The iPhone build transcribes episodes with Apple's on-device speech recognizer (`PodFlowSpeechPlugin.swift`) instead of the Whisper-tiny model that the website uses. The same ad-detection rules then run on the better transcript. Audio never leaves the phone: recognition is forced on-device.
+
+- **Permission:** the first time ads are analyzed iOS asks for Speech Recognition access. If you decline, enable it in Settings > PodFlow.
+- **Fallback:** if the iPhone cannot recognize English on-device, or Apple recognition keeps failing, the build uses Whisper as before and remembers that for the episode. The transcript shows which engine made it.
+- **Old transcripts:** episodes transcribed earlier with Whisper are transcribed again the next time ad skipping analyzes them.
+- **How it works:** the audio is processed in 45-second windows that overlap by 3 seconds, starting at the playhead, so skipping can begin before the whole episode is done.
+- **Not tested here:** the Swift code could not be compiled in the environment where it was written, so the first build in Xcode may report errors to fix. Run `node --test tests/*.cjs` for the JavaScript checks.
