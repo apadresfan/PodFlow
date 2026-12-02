@@ -6,16 +6,21 @@ const colorSchemes=[
  {id:'violet',label:'Classic Violet',color:'#7815d5'},
  {id:'ocean',label:'Ocean Blue',color:'#116293'},
  {id:'forest',label:'Forest Green',color:'#30673e'},
- {id:'rose',label:'Rose',color:'#a2315a'}
+ {id:'rose',label:'Rose',color:'#a2315a'},
+ {id:'midnight',label:'Midnight Blue',color:'#91caff',night:true},
+ {id:'ember',label:'Ember Amber',color:'#f0bd82',night:true},
+ {id:'amethyst',label:'Dark Amethyst',color:'#d0affe',night:true}
 ];
 function applyColorScheme(){
  const scheme=colorSchemes.find(option=>option.id===S.settings.colorScheme)||colorSchemes[0];
  document.documentElement.dataset.scheme=scheme.id;
- document.querySelector('meta[name="theme-color"]').content=scheme.color;
+ const root=document.documentElement;
+ root.toggleAttribute('data-night',!!scheme.night);
+ document.querySelector('meta[name="theme-color"]').content=scheme.night?getComputedStyle(root).getPropertyValue('--bg').trim():scheme.color;
 }
 function appearanceSettings(){
- const options=colorSchemes.map(({id,label,color})=>`<label><input type="radio" name="color-scheme" value="${id}" ${document.documentElement.dataset.scheme===id?'checked':''} onchange="setSetting('colorScheme',this.value)"><span aria-hidden="true" class="scheme-swatch" style="background:${color}"></span>${label}</label>`).join('');
- return `<section class="section settings"><h2>Appearance</h2><div class="scheme-options" role="radiogroup" aria-label="Color scheme">${options}</div></section>`;
+ const options=schemes=>schemes.map(({id,label,color})=>`<label><input type="radio" name="color-scheme" value="${id}" ${document.documentElement.dataset.scheme===id?'checked':''} onchange="setSetting('colorScheme',this.value)"><span aria-hidden="true" class="scheme-swatch" style="background:${color}"></span>${label}</label>`).join('');
+ return `<section class="section settings"><h2>Appearance</h2><div role="radiogroup" aria-label="Color scheme">${[false,true].map(night=>`<h3 class="scheme-heading">${night?'Night':'Day'}</h3><div class="scheme-options">${options(colorSchemes.filter(s=>!!s.night===night))}</div>`).join('')}</div></section>`;
 }
 applyColorScheme();
 let page='Home',filter='All',searchResults=[],busy=false,sleepEnd=0,sleepEpisode=false,activeURL='',lastSave=0,loadToken=0,selectedShow=null,toastTimer;
