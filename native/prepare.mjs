@@ -7,7 +7,7 @@ const dir=path.dirname(fileURLToPath(import.meta.url)), root=path.dirname(dir), 
 await mkdir(www,{recursive:true});
 for(const name of ['index.html','app.js','sw.js','manifest.json','icon.svg','podflow-icon.png','podflow-icon-512.png','transcribe-worker.js','ad-worker.js','universal-ads.js']) await copyFile(path.join(root,name),path.join(www,name));
 let html=await readFile(path.join(www,'index.html'),'utf8');
-html=html.replace(/<span class="app-version"[^>]*>[^<]*<\/span>/,'<span class="app-version" aria-label="Native version 4.0.21">v4.0.21 Native</span>');
+html=html.replace(/<span class="app-version"[^>]*>[^<]*<\/span>/,'<span class="app-version" aria-label="Native version 4.0.22">v4.0.22 Native</span>');
 html=html.replace('<script src="app.js','<script src="native-audio.js"></script><script src="native-speech.js"></script><script src="app.js');
 html=html.replace('</body>','<script src="native-driving.js"></script></body>');
 await writeFile(path.join(www,'index.html'),html);
@@ -27,4 +27,4 @@ js=js.replace("offlineReady?'✓ App saved'","offlineReady?(window.Capacitor?.is
 js=patchSpeech(js);
 js=patchDownload(js);
 await writeFile(path.join(www,'app.js'),js);
-console.log('PodFlow 4.0.21 native web assets prepared.');
+console.log('PodFlow 4.0.22 native web assets prepared.');
