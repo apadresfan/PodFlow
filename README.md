@@ -7,6 +7,9 @@ A static, responsive podcast player. No npm, build process, API keys or server r
 3. In Settings > Pages, select Deploy from a branch, `main`, `/ (root)`, Save.
 4. Open the Pages URL shown by GitHub. On iPhone use Safari Share > Add to Home Screen; installation on other browsers depends on their PWA support.
 
+## Tests
+Run `npm test` for the unit tests and `npm run check` for JavaScript syntax plus a version-consistency check (the on-page version badge in `index.html` is the single source of truth; the `package.json` files must agree with it, and `app.js` must never hardcode a version or cache name). Both run automatically in GitHub Actions on every push to `main`.
+
 ## Use
 Discover searches Apple's public directory. Add RSS URLs directly, or import OPML from Settings. If feeds do not grant cross-origin access (CORS), GitHub Pages cannot bypass that restriction. The optional proxy setting is only used for public directory feeds; configure a trusted proxy that returns raw RSS and allows your Pages origin. Private feeds are fetched directly and work only if the server allows browser access. URLs and library data are saved locally; do not share backups containing private feed tokens. Direct audio URLs and local audio files are alternative playback sources. Browser autoplay policies may require tapping Play again.
 
