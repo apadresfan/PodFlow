@@ -1,4 +1,4 @@
-const CACHE='podflow-shell-v71',ART='podflow-art-v1',FILES=['./','./index.html','./app.js','./app.js?v=70','./transcribe-worker.js?v=13','./ad-worker.js?v=2','./universal-ads.js?v=6','./manifest.json','./icon.svg','./podflow-icon.png','./podflow-icon.png?v=22','./podflow-icon-512.png'];
+const CACHE='podflow-shell-v72',ART='podflow-art-v1',FILES=['./','./index.html','./app.js','./app.js?v=70','./transcribe-worker.js?v=13','./ad-worker.js?v=2','./universal-ads.js?v=6','./manifest.json','./icon.svg','./podflow-icon.png','./podflow-icon.png?v=22','./podflow-icon-512.png'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith('podflow-shell-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 const absolute=x=>new URL(x,self.registration.scope).href;
