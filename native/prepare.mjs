@@ -2,6 +2,7 @@ import {mkdir,copyFile,readFile,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {patchSpeech} from './speech-patch.mjs';
+import {patchDownload} from './download-patch.mjs';
 const dir=path.dirname(fileURLToPath(import.meta.url)), root=path.dirname(dir), www=path.join(dir,'www');
 await mkdir(www,{recursive:true});
 for(const name of ['index.html','app.js','sw.js','manifest.json','icon.svg','podflow-icon.png','podflow-icon-512.png','transcribe-worker.js','ad-worker.js','universal-ads.js']) await copyFile(path.join(root,name),path.join(www,name));
@@ -26,5 +27,6 @@ js=js.replace(marker,"if(window.Capacitor?.isNativePlatform?.()){offlineReady=tr
 js=js.replace("if('serviceWorker'in navigator&&location.protocol.startsWith('http'))","if(!window.Capacitor?.isNativePlatform?.()&&'serviceWorker'in navigator&&location.protocol.startsWith('http'))");
 js=js.replace("offlineReady?'✓ App saved'","offlineReady?(window.Capacitor?.isNativePlatform?.()?'✓ App bundled':'✓ App saved')");
 js=patchSpeech(js);
+js=patchDownload(js);
 await writeFile(path.join(www,'app.js'),js);
 console.log('PodFlow 4.0.21 native web assets prepared.');

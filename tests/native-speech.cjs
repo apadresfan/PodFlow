@@ -75,3 +75,12 @@ test('a native pass fills the record, resumes cleanly and leaves nothing for Whi
  speech.transcribe=async()=>{stopped.cancelled=true;return {cancelled:true}};
  await assert.rejects(context.run(stopped,'ep',100),/Cancelled/);
 });
+
+test('the native download patch applies once, parses, and reports the real read error',async()=>{
+ const {patchDownload}=await import('../native/download-patch.mjs');
+ const original=fs.readFileSync(path.join(root,'app.js'),'utf8');
+ const patched=patchDownload(original);
+ new vm.Script(patched,{filename:'app.download.js'});
+ assert.ok(patched.includes("fs.readFile({path,directory:'CACHE'})"));
+ assert.throws(()=>patchDownload(original.replace("Native recording could not be read","Native recording unreadable")),/Native download patch matched 0 times/);
+});
