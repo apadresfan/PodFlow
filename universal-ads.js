@@ -248,6 +248,51 @@
   }
   return result.sort((a,b)=>a.start-b.start);
  }
+
+ // Creator metadata: chapters and show notes often name a break outright. Trust explicit labels only,
+ // never a bare brand mention, and require a bounded, plausible break length.
+ const AD_MARKER=/\b(?:sponsors?|sponsored|advert(?:isement|ising)?|commercials?|ad break|paid (?:promotion|partnership)|promo(?:tion)?|brought to you by)\b/i;
+ function validBreak(out,start,end,limit,reason){
+  if(!Number.isFinite(start)||!Number.isFinite(end))return;
+  const stop=Math.min(end,limit);
+  if(stop-start<8||stop-start>360)return;
+  if(out.some(r=>start<r.end&&stop>r.start))return;
+  out.push({start:Math.round(start*100)/100,end:Math.round(stop*100)/100,confidence:'High',reason});
+ }
+ function chapterAds(chapters,duration){
+  const list=(Array.isArray(chapters)?chapters:[]).map(c=>({start:Number(c?.startTime??c?.start),end:Number(c?.endTime??c?.end),title:String(c?.title||'')})).filter(c=>Number.isFinite(c.start)).sort((a,b)=>a.start-b.start);
+  const limit=Number.isFinite(duration)&&duration>0?duration:Infinity,out=[];
+  for(let i=0;i<list.length;i++){
+   if(!AD_MARKER.test(list[i].title))continue;
+   const end=Number.isFinite(list[i].end)&&list[i].end>list[i].start?list[i].end:(list[i+1]?.start??Math.min(limit,list[i].start+300));
+   validBreak(out,list[i].start,end,limit,'Creator chapter marked as advertising');
+  }
+  return out;
+ }
+ function notesText(notes){
+  return String(notes||'').replace(/<br\s*\/?>/gi,'\n').replace(/<\/(?:p|li|div|h\d|tr|section)>/gi,'\n').replace(/<[^>]*>/g,' ')
+   .replace(/&nbsp;/gi,' ').replace(/&amp;/gi,'&').replace(/&quot;/gi,'"').replace(/&#0?39;|&apos;/gi,"'").replace(/&lt;/gi,'<').replace(/&gt;/gi,'>');
+ }
+ function stamp(text){const parts=String(text).split(':').map(Number);return parts.some(x=>!Number.isFinite(x))?NaN:parts.reduce((a,v)=>a*60+v,0)}
+ function notesAds(notes,duration){
+  const limit=Number.isFinite(duration)&&duration>0?duration:Infinity,text=notesText(notes),out=[];
+  // Explicit ranges first: "12:30-14:45 Sponsor" or "Sponsor break 12:30 to 14:45".
+  const range=/(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:-|–|—|\bto\b)\s*(\d{1,2}:\d{2}(?::\d{2})?)/g;let hit;
+  while((hit=range.exec(text))){
+   const near=text.slice(Math.max(0,hit.index-80),hit.index+hit[0].length+80);
+   if(AD_MARKER.test(near))validBreak(out,stamp(hit[1]),stamp(hit[2]),limit,'Show notes timestamped advertising range');
+  }
+  // Timestamped segment lists: the label after a timestamp runs until the next timestamp.
+  const marks=[];const at=/\d{1,2}:\d{2}(?::\d{2})?/g;
+  while((hit=at.exec(text)))marks.push({t:stamp(hit[0]),from:hit.index,to:hit.index+hit[0].length});
+  const timed=marks.filter((m,i)=>Number.isFinite(m.t)&&(i===0||m.t>marks[i-1].t)&&(limit===Infinity||m.t<=limit));
+  for(let i=0;i<timed.length;i++){
+   const label=text.slice(timed[i].to,timed[i+1]?.from??text.length).trim().slice(0,140);
+   if(!AD_MARKER.test(label))continue;
+   validBreak(out,timed[i].t,timed[i+1]?.t??limit,limit,'Show notes timestamped sponsor segment');
+  }
+  return out.sort((a,b)=>a.start-b.start);
+ }
  function applyFeedback(ranges,corrections,rejections){let out=ranges.filter(r=>!(rejections||[]).some(x=>Math.min(x.end,r.end)-Math.max(x.start,r.start)>Math.min(r.end-r.start,x.end-x.start)*.35));for(const c of corrections||[]){out=out.filter(r=>Math.min(r.end,c.end)<=Math.max(r.start,c.start));out.push({...c,confidence:'Manual'})}return out.sort((a,b)=>a.start-b.start)}
- root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,reconcileRetail,applyFeedback};
+ root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,reconcileRetail,applyFeedback,chapterAds,notesAds};
 })(typeof self!=='undefined'?self:globalThis);

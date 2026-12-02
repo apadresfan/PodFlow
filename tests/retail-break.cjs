@@ -39,7 +39,7 @@ function runDetector(rec){
   adStatus(){},drawSmartTimeline(){},syncNativeCommercials(){}});
  for(const name of ['setAdRecord','detectCommercials','nonprofitAds','contextualAds','promotionalAds','manualRanges',
   'semanticWindows','corruptAdText','continuityAdRanges','extendAdDisclosures','joinCommercialBreaks','solutionPromotions',
-  'semanticRanges','serviceAdBlocks','offerNarratives','robustAdNarratives','brandAwarenessAds','inferredAdBridges',
+  'semanticRanges','metadataRanges','serviceAdBlocks','offerNarratives','robustAdNarratives','brandAwarenessAds','inferredAdBridges',
   'repeatAdBlocks','joinSponsorIntroductions','adjacentBrandBreaks','mergeAdRanges','feedbackFor']){
   const start=source.indexOf('function '+name+'(');
   assert.ok(start>=0,name);
