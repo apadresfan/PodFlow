@@ -232,7 +232,7 @@ public class PodFlowSpeechPlugin: CAPPlugin, CAPBridgedPlugin {
     ]
     DispatchQueue.main.async { self.notifyListeners("speechWindow", data: payload) }
    }
-   if consecutiveFailures >= 3 { break }
+   if consecutiveFailures >= 3 || (index == order.first && failures > 0) { break }
   }
 
   let wasCancelled = isCancelled()

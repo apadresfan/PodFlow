@@ -23,3 +23,13 @@ test('failed, mismatched, and abandoned analysis cannot start playback',async()=
   release();await done;assert.equal(ctx.audio.paused,true);
  }
 });
+test('covered opening releases playback while the rest of the scan is pending',async()=>{
+ const record={audioKey:'file',complete:false,duration:3600,completedChunks:[15]};
+ const {ctx,done,release}=simulate(record);
+ ctx.adRanges=[];
+ vm.runInContext('preparedPlayback.check(adRecord)',ctx);
+ assert.equal(ctx.audio.paused,true);
+ record.completedChunks.push(0);
+ vm.runInContext('preparedPlayback.check(adRecord)',ctx);
+ await done;assert.equal(ctx.audio.paused,false);release();
+});

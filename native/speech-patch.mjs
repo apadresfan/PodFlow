@@ -32,8 +32,8 @@ async function nativeTranscribeJob(job,id,duration){
  finally{job.native=false}
  if(job.cancelled||result.cancelled)throw Error('Cancelled');
  if(result.failed)rec.nativeGaps=result.failed;
- // The rest of generateTranscript treats every chunk as done, so Whisper never runs after a native pass.
- rec.completedChunks=Array.from({length:Math.ceil(duration/15)},(_,i)=>i*15);
+ rec.completedChunks=speech.coveredChunks(rec.coverage,duration,15);
+ return rec.completedChunks.length<Math.ceil(duration/15);
 }
 `;
 
@@ -41,13 +41,14 @@ export function patchSpeech(js){
  // 1. Try Apple speech before starting the Whisper worker.
  js=patch(js,"job.worker=new Worker('./transcribe-worker.js?v=13',{type:'module'});\nconst checkedClosings=new Set();",
   "const nativeSpeech=window.PodFlowNativeSpeech;let useWhisper=true;\n"+
-  "if(nativeSpeech&&!job.record.nativeFailed){try{await nativeTranscribeJob(job,id,duration);useWhisper=false}catch(error){if(job.cancelled||error?.message==='Cancelled')throw error;job.record.nativeFailed=true;job.record.engine='Whisper tiny.en (Apple speech failed: '+(error?.message||error)+')';job.record.lines=[];job.record.completedChunks=[];job.record.coverage=[];delete job.record.nativeGaps;transcriptStatus(id,'Apple speech unavailable, using the built-in model…')}}\n"+
+  "if(nativeSpeech&&!job.record.nativeFailed){try{useWhisper=await nativeTranscribeJob(job,id,duration);if(useWhisper)job.record.nativeFailed=true}catch(error){if(job.cancelled||error?.message==='Cancelled')throw error;job.record.nativeFailed=true;job.record.engine='Whisper tiny.en (Apple speech failed: '+(error?.message||error)+')';job.record.completedChunks=nativeSpeech.coveredChunks(job.record.coverage||[],duration,15);transcriptStatus(id,'Apple speech unavailable, using the built-in model…')}}\n"+
   "if(useWhisper)job.worker=new Worker('./transcribe-worker.js?v=13',{type:'module'});\nconst checkedClosings=new Set();",'start native transcription');
+ js=patch(js,'job.record.lines.push(...lines.filter(l=>l.text));',"if(job.record.nativeFailed)job.record.lines=job.record.lines.filter(l=>l.t<start||l.t>=end);job.record.lines.push(...lines.filter(l=>l.text));",'replace overlapping partial windows');
  // 2. Cancelling must also stop the native recognizer.
  js=patch(js,"j.cancelled=true;j.worker?.terminate();","j.cancelled=true;j.worker?.terminate();if(j.native)window.PodFlowNativeSpeech?.cancel();",'cancel');
  // 3. The Whisper-specific repair pass does not apply to Apple transcripts.
  js=patch(js,"async function repairTranscript(id,record,force=false){","async function repairTranscript(id,record,force=false){\n if(window.PodFlowNativeSpeech&&record?.engine===window.PodFlowNativeSpeech.engine)return false;",'skip whisper repair');
  // 4. Re-transcribe saved Whisper transcripts with Apple speech the next time ads are analyzed.
- js=patch(js,"if(rec?.source!=='AI-generated'||rec.audioKey!==playbackAudioKey)rec=null;","if(rec?.source!=='AI-generated'||rec.audioKey!==playbackAudioKey)rec=null;if(rec&&window.PodFlowNativeSpeech&&!rec.nativeFailed&&rec.engine!==window.PodFlowNativeSpeech.engine)rec=null;",'upgrade old transcripts');
+ js=patch(js,"if(rec?.source!=='AI-generated'||rec.audioKey!==playbackAudioKey)rec=null;","if(rec?.source!=='AI-generated'||rec.audioKey!==playbackAudioKey)rec=null;if(rec?.nativeGaps&&rec.complete&&!rec.nativeFailed&&window.PodFlowNativeSpeech){rec.completedChunks=window.PodFlowNativeSpeech.coveredChunks(rec.coverage||[],rec.duration,15);rec.complete=rec.completedChunks.length===Math.ceil(rec.duration/15)}if(rec&&window.PodFlowNativeSpeech&&!rec.nativeFailed&&rec.engine!==window.PodFlowNativeSpeech.engine)rec=null;",'upgrade old transcripts');
  return js+"\n"+glue;
 }

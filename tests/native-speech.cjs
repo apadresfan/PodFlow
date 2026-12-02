@@ -70,6 +70,11 @@ test('a native pass fills the record, resumes cleanly and leaves nothing for Whi
  // Resuming sends the transcribed ranges so native skips them.
  await context.run(job,'ep',100);
  assert.deepEqual(plain(calls[1].coverage),[[0,120]]);
+ // A lost opening must be left pending for the Whisper worker.
+ job.record.coverage=[[45,100]];
+ speech.transcribe=async()=>({cancelled:false,failed:1});
+ assert.equal(await context.run(job,'ep',100),true);
+ assert.deepEqual(plain(job.record.completedChunks),[45,60,75,90]);
  // Cancelling stops without marking the episode finished.
  const stopped={cancelled:false,record:{source:'AI-generated',lines:[],completedChunks:[]}};
  speech.transcribe=async()=>{stopped.cancelled=true;return {cancelled:true}};
