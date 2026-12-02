@@ -84,3 +84,30 @@ test('the native download patch applies once, parses, and reports the real read 
  assert.ok(patched.includes("fs.readFile({path,directory:'CACHE'})"));
  assert.throws(()=>patchDownload(original.replace("Native recording could not be read","Native recording unreadable")),/Native download patch matched 0 times/);
 });
+
+test('when the web view cannot fetch the cached file, the Filesystem fallback rebuilds the exact bytes',async()=>{
+ const {patchDownload}=await import('../native/download-patch.mjs');
+ const patched=patchDownload(fs.readFileSync(path.join(root,'app.js'),'utf8'));
+ const source=patched.slice(patched.indexOf('async function nativeEpisodeBlob'),patched.indexOf('\nasync function performDownload'));
+ // Larger than one 262144-character slice, with every byte value present.
+ const bytes=Uint8Array.from({length:400001},(_,i)=>(i*7+i%251)&255);
+ const base64=Buffer.from(bytes).toString('base64');
+ const fetched=[];
+ const make=(readFile)=>{
+  const Plugins={
+   Filesystem:{getUri:async()=>({uri:'file:///cache/x.mp3'}),stat:async()=>({size:bytes.length}),readFile,deleteFile:async()=>{}},
+   FileTransfer:{addListener:async()=>({remove:async()=>{}}),downloadFile:async()=>{}}};
+  const context={window:{Capacitor:{Plugins,convertFileSrc:u=>'capacitor://localhost/_capacitor_file_'+u}},
+   downloadProgress:{},S:{current:null},adStatus(){},TextDecoder,Blob,Uint8Array,atob,Date,Math,
+   fetch:async u=>{fetched.push(u);return {ok:false,status:0}}};
+  vm.createContext(context);vm.runInContext(source+';globalThis.run=nativeEpisodeBlob',context);return context;
+ };
+ const ok=await make(async()=>({data:base64})).run('https://x/a.mp3','ep');
+ assert.deepEqual(Buffer.from(await ok.arrayBuffer()),Buffer.from(bytes));
+ assert.equal(fetched.length,1);
+ // A prefixed data URL is tolerated.
+ const prefixed=await make(async()=>({data:'data:audio/mpeg;base64,'+base64})).run('https://x/a.mp3','ep');
+ assert.equal(prefixed.size,bytes.length);
+ // Both failures show up in the message.
+ await assert.rejects(make(async()=>{throw Error('Plugin broke')}).run('https://x/a.mp3','ep'),/HTTP 0; fallback: Plugin broke/);
+});
