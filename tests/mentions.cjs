@@ -141,3 +141,14 @@ test('ensureMention asks Bing before the photo library for people only',async()=
  assert.deepEqual(await run('person'),['bing'],'people: Bing first, library untouched when Bing hits');
  assert.deepEqual(await run('place'),['openverse'],'places: library first');
 });
+
+test('bingImageLookup loose retry rescues a garbled surname, strict stays empty',async()=>{
+ const slice=source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE='));
+ const html='x {"murl":"https://img/her.jpg","turl":"https://th/her.jpg","purl":"https://news/1","t":"Kenia Monge vigil held in Denver"} y {"murl":"https://img/her2.jpg","turl":"https://th/her2.jpg","purl":"https://news/2","t":"Family of Kenia Monge speaks out"} z';
+ const mk=()=>{const c=vm.createContext({});c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};c.URL=URL;vm.runInContext(slice,c);return c};
+ const strictOut=await mk().bingImageLookup('Kenya Monhe');
+ assert.equal(strictOut,null,'no caption contains "Monhe", so strict finds nothing');
+ const looseOut=await mk().bingImageLookup('Kenya Monhe',true);
+ assert.ok(looseOut&&looseOut.images.length===2,'loose retry takes the search engine\u2019s own correction');
+ assert.equal(looseOut.images[0].full,'https://img/her.jpg');
+});

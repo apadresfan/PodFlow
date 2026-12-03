@@ -265,12 +265,12 @@ async function imageLookup(name){
  try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v4',JSON.stringify(imgCache))}catch{}
  return out;
 }
-async function bingImageLookup(name){
+async function bingImageLookup(name,loose=false){
  try{
   const http=window.Capacitor?.Plugins?.CapacitorHttp;
   if(!http)return null;
   const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
-  const parse=html=>{
+  const parse=(html,strict)=>{
    const clean=String(html||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&').replace(/\\u002f/g,'/');
    const objs=clean.match(/\{[^{}]*"murl":"[^"]+"[^{}]*\}/g)||[];
    const lastTok=name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).pop()||'';
@@ -280,20 +280,24 @@ async function bingImageLookup(name){
     const m=o.match(/"murl":"(https:[^"]+)"/)?.[1],t=o.match(/"turl":"(https:[^"]+)"/)?.[1];
     if(!m||!t||seen.has(m))continue;seen.add(m);
     const title=(o.match(/"t":"([^"]*)"/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
-    if(multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
+    if(strict&&multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
     const pu=o.match(/"purl":"(https:[^"]+)"/)?.[1]||'';
     let credit='Bing Images';try{credit=new URL(pu).hostname.replace(/^www\./,'')||credit}catch{}
     images.push({src:t,full:m,link:pu||m,title:title||name,credit});
-    if(images.length>=8)break;
+    if(images.length>=(strict?8:4))break;
    }
    return images;
   };
-  let r=await http.get({url:'https://www.bing.com/images/search?q='+encodeURIComponent(name),headers});
-  let images=parse(r?.data);
-  if(images.length<3){
-   r=await http.get({url:'https://www.bing.com/images/async/search?q='+encodeURIComponent(name)+'&first=0&count=20',headers});
-   const more=parse(r?.data);
-   if(more.length>images.length)images=more;
+  const urls=['https://www.bing.com/images/search?q='+encodeURIComponent(name),'https://www.bing.com/images/async/search?q='+encodeURIComponent(name)+'&first=0&count=20'];
+  const htmls=[];let images=[];
+  for(const u of urls){
+   const r=await http.get({url:u,headers});htmls.push(r?.data);
+   const got=parse(r?.data,true);
+   if(got.length>images.length)images=got;
+   if(images.length>=3)break;
+  }
+  if(!images.length&&loose){
+   for(const h of htmls){const got=parse(h,false);if(got.length>images.length)images=got}
   }
   return images.length?{images}:null;
  }catch{return null}
@@ -335,7 +339,7 @@ function ensureMention(it){
    const ok=kind==='person'||kind==='place'||(kind==='unknown'&&it.name.includes(' '));
    if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
    let data;
-   if(kind==='person'){data=await bingImageLookup(it.name);if(!data)data=await imageLookup(it.name)}
+   if(kind==='person'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name)}
    else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name)}
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
@@ -384,7 +388,7 @@ async function runPhotoLookup(){
  modal(`<h2>${esc(name)}</h2><p class="muted">Searching for photos\u2026</p>`);
  const kind=await mentionKind(name);
  let d;
- if(kind==='person'){d=await bingImageLookup(name);if(!d)d=await imageLookup(name)}
+ if(kind==='person'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name)}
  else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name)}
  const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
  if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
