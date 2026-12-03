@@ -154,3 +154,29 @@ test('bingImageLookup loose retry rescues a garbled surname, strict stays empty'
  assert.equal(looseOut.images[0].full,'https://img/her.jpg');
  assert.ok(!looseOut.images.some(i=>i.full.includes('money')),'the Kenya money photo is filtered out');
 });
+
+test('mention photo replaces the player artwork for 10 seconds, then restores it',()=>{
+ const ctx5=vm.createContext({});
+ const els={};
+ const el=()=>({innerHTML:'',textContent:'',hidden:true,setAttribute(){}});
+ ctx5.$=id=>els[id]||(els[id]=el());
+ vm.runInContext("var fullArtKey='';",ctx5);
+ ctx5.S={current:'ep1',episodes:{ep1:{id:'ep1',title:'MURDERED: Kenia Monge',show:'sh1',art:'https://img/episode.jpg'}},shows:{sh1:{title:'Crime Junkie'}},downloads:{},settings:{back:15,forward:30,adSkip:false}};
+ ctx5.audio={currentTime:0,paused:true};
+ ctx5.art=()=>'EPISODE_ART';
+ ctx5.updateSpeedLabels=()=>{};
+ ctx5.prepareMentions=()=>{};ctx5.ensureMention=()=>{};
+ ctx5.esc=x=>String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+ ctx5.mentionState={id:'ep1',done:true,preparing:false,lastTry:Date.now(),items:[{key:'kenya monhe',name:'Kenya Monhe',times:[100,300]}],resolved:new Map([['kenya monhe',{images:[{src:'https://th/her.jpg',credit:'denverpost.com'}]}]]),shownKey:null};
+ const rfp=source.slice(source.indexOf('function renderFullPlayer(e){'),source.indexOf('function renderPlayer(){'));
+ const upd=source.slice(source.indexOf('function updateMentionCard(){'),source.indexOf('function dismissMention(){'));
+ vm.runInContext(rfp+upd,ctx5);
+ ctx5.renderFullPlayer(ctx5.S.episodes.ep1);
+ const at=t=>{ctx5.audio.currentTime=t;ctx5.updateMentionCard();return els.fullArt.innerHTML};
+ assert.equal(at(99),'EPISODE_ART','podcast artwork before the mention');
+ const shown=at(105);
+ assert.ok(shown.includes('https://th/her.jpg')&&shown.includes('Kenya Monhe')&&shown.includes('denverpost.com'),'photo with name and credit replaces the artwork');
+ assert.equal(at(109),shown,'photo stays through the 10 seconds');
+ assert.equal(at(111),'EPISODE_ART','podcast artwork restored after 10 seconds');
+ assert.ok(at(305).includes('https://th/her.jpg'),'photo returns at the next mention');
+});
