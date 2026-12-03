@@ -244,6 +244,22 @@ async function prepareMentions(id){
  mentionState.items=extractMentions(lines);
  const showTitle=(S.shows[S.episodes[id]?.show]?.title||'').toLowerCase();
  if(showTitle)mentionState.items=mentionState.items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
+ // Anchor names to the episode title: "Missing: Bethany Decker" supplies the
+ // full name when the transcript only ever says "Bethany", and "Murdered:
+ // Kenia Monge" supplies the correct spelling when the transcript garbles it.
+ const titleNames=extractMentions([{t:0,text:S.episodes[id]?.title||''}]).filter(x=>x.name.includes(' '));
+ for(const tn of titleNames){
+  const tks=tn.key.split(' ');
+  let host=mentionState.items.find(x=>x.key===tn.key)||null;
+  const twin=mentionState.items.find(x=>x!==host&&x.name.includes(' ')&&x.key.split(' ').length===tks.length&&x.key.split(' ').every((w,k)=>nearName(w,tks[k])));
+  const bare=mentionState.items.find(x=>x!==host&&x!==twin&&!x.name.includes(' ')&&nearName(x.key,tks[0]));
+  if(twin||bare){
+   if(!host){host={name:tn.name,key:tn.key,times:[]};mentionState.items.push(host)}
+   for(const src of [twin,bare])if(src){host.times.push(...src.times);mentionState.items=mentionState.items.filter(x=>x!==src)}
+   host.times=[...new Set(host.times)].sort((a,b)=>a-b);
+  }
+ }
+ mentionState.items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v4')||'{}')}catch{imgCache={}}
 async function imageLookup(name){

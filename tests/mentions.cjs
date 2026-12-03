@@ -180,3 +180,39 @@ test('mention photo replaces the player artwork for 10 seconds, then restores it
  assert.equal(at(111),'EPISODE_ART','podcast artwork restored after 10 seconds');
  assert.ok(at(305).includes('https://th/her.jpg'),'photo returns at the next mention');
 });
+
+test('prepareMentions anchors bare first names and garbled spellings to the episode title',async()=>{
+ const prepSlice=source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup'));
+ assert.ok(prepSlice.includes('prepareMentions')&&!prepSlice.includes('updateMentionCard'),'prepareMentions slice is exact');
+ const setup=(title,lines)=>{
+  const c=vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+  c.mentionState={id:null,items:[],resolved:new Map(),pending:new Set(),shownKey:null,token:0,preparing:false,done:false,lastTry:0};
+  c.S={episodes:{ep1:{title,show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+  c.storedTranscript=async()=>({lines,complete:true});
+  c.transcriptJob=null;c.adEpisode=null;c.adRecord=null;c.navigator={onLine:true};
+  vm.runInContext(prepSlice,c);
+  return c;
+ };
+ // Bethany: the transcript only ever says "Bethany"
+ const cB=setup('MISSING: Bethany Decker',[
+  {t:30,text:'Bethany was living in Ashburn with her husband that year.'},
+  {t:134,text:'And Bethany told her friends she was scared.'},
+  {t:200,text:'Nobody has seen Bethany since that night in January.'},
+ ]);
+ await cB.prepareMentions('ep1');
+ const bItems=cB.mentionState.items;
+ assert.ok(bItems.some(i=>i.name==='Bethany Decker'),'bare Bethany is anchored to Bethany Decker');
+ assert.deepEqual(JSON.parse(JSON.stringify(bItems.find(i=>i.name==='Bethany Decker').times)),[30,134,200],'her mention times carry over');
+ assert.ok(!bItems.some(i=>i.name==='Bethany'),'no bare Bethany item remains');
+ // Kenia: the transcript garbles her, the title spells her right
+ const cK=setup('MURDERED: Kenia Monge',[
+  {t:41,text:'It is the spring of 2011, and Kenya Monhe is nineteen years old.'},
+  {t:96,text:'Witnesses say Kenya Monhe left the club with a man.'},
+ ]);
+ await cK.prepareMentions('ep1');
+ const kItems=cK.mentionState.items;
+ assert.ok(kItems.some(i=>i.name==='Kenia Monge'),'garbled Kenya Monhe folds into the title spelling Kenia Monge');
+ assert.deepEqual(JSON.parse(JSON.stringify(kItems.find(i=>i.name==='Kenia Monge').times)),[41,96]);
+ assert.ok(!kItems.some(i=>i.name==='Kenya Monhe'),'no garbled item remains');
+});
