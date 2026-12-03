@@ -64,3 +64,17 @@ test('a full name mentioned only once is kept',()=>{
  ]);
  assert.ok(items.map(i=>i.name).includes('Marcus Webb'));
 });
+
+test('contractions, greetings and ID-style tokens never become mentions',()=>{
+ const items=extractMentions([
+  {t:1,text:"It's Brett here with your morning update."},
+  {t:2,text:'Good Morning everyone, welcome back to the show.'},
+  {t:3,text:'Check your IDs at the door and IDs again at the gate.'},
+  {t:4,text:'Thank you for listening to the program today.'},
+ ]);
+ const names=items.map(i=>i.name);
+ assert.ok(!names.some(n=>/Brett/.test(n)));
+ assert.ok(!names.includes('Good Morning'));
+ assert.ok(!names.some(n=>/IDs/i.test(n)));
+ assert.deepEqual(names,[]);
+});

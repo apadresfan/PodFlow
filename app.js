@@ -145,7 +145,8 @@ $('fullSeek').oninput=()=>{if(audio.src)audio.currentTime=Number($('fullSeek').v
 function finish(){let id=S.current;if(!id)return;if(!S.played[id])stats().completed++;audio.pause();S.played[id]=Date.now();S.positions[id]=0;save();if(sleepEpisode){sleepEpisode=false;toast('Sleep timer finished');render();return}let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];save();if(next)playEpisode(next,0);else render()}
 // Live mention cards: as playback passes names in the transcript, search
 // the web (Openverse) for photos and show one in the full player.
-const MENTION_STOP=new Set(('i,the,a,an,and,but,or,so,it,he,she,we,they,you,this,that,there,here,what,when,where,who,why,how,if,in,on,at,to,of,for,with,as,by,is,are,was,were,be,been,not,no,yes,well,okay,ok,right,now,then,just,like,thanks,thank,welcome,hello,hi,yeah,oh,let,lets,one,first,second,january,february,march,april,may,june,july,august,september,october,november,december,monday,tuesday,wednesday,thursday,friday,saturday,sunday,u.s,u.s.a,us').split(','));
+const MENTION_STOP=new Set(('i,the,a,an,and,but,or,so,it,he,she,we,they,you,this,that,there,here,what,when,where,who,why,how,if,in,on,at,to,of,for,with,as,by,is,are,was,were,be,been,not,no,yes,well,okay,ok,right,now,then,just,like,thanks,thank,welcome,hello,hi,yeah,oh,let,lets,one,first,second,january,february,march,april,may,june,july,august,september,october,november,december,monday,tuesday,wednesday,thursday,friday,saturday,sunday,u.s,u.s.a,us,its,god,jesus,christ,lord,heaven,hell,satan,bible,id,ids,hey,wow,please,sorry,patreon').split(','));
+const MENTION_PHRASES=new Set(['good morning','good evening','good night','good afternoon','breaking news','stay tuned','welcome back','coming up','thank you','of course']);
 function nearName(a,b){
  if(a===b)return true;
  if(a.length<4||b.length<4)return false;
@@ -174,6 +175,8 @@ function extractMentions(lines){
    if(name.length<3)continue;
    const parts=name.toLowerCase().split(/\s+/);
    if(parts.every(w=>MENTION_STOP.has(w.replace(/[.']/g,''))))continue;
+   if(words.some(w=>/^(it|that|there|here|what|let|i|we|you|they|he|she)'(s|m|re|ve|ll|d)$/i.test(w)||/^(don|can|won|isn|aren|didn|doesn|couldn|wouldn|shouldn|wasn|weren|haven|hasn)'t$/i.test(w)))continue;
+   if(MENTION_PHRASES.has(name.toLowerCase()))continue;
    const sentenceStart=m.index===0?prevEnds:/[.!?]\s$/.test(text.slice(0,m.index));
    const key=name.toLowerCase();
    let e=found.get(key);
@@ -219,7 +222,7 @@ async function prepareMentions(id){
  const showTitle=(S.shows[S.episodes[id]?.show]?.title||'').toLowerCase();
  if(showTitle)mentionState.items=mentionState.items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v1')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v2')||'{}')}catch{imgCache={}}
 async function imageLookup(name){
  const key=name.toLowerCase();
  if(key in imgCache)return imgCache[key];
@@ -234,13 +237,63 @@ async function imageLookup(name){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v1',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v2',JSON.stringify(imgCache))}catch{}
  return out;
 }
-function ensureMentionImage(it){
+async function bingImageLookup(name){
+ try{
+  const http=window.Capacitor?.Plugins?.CapacitorHttp;
+  if(!http)return null;
+  const r=await http.get({url:'https://www.bing.com/images/search?q='+encodeURIComponent(name),headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'}});
+  const html=String(r?.data||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
+  const murls=[...html.matchAll(/"murl":"(https:[^"]+)"/g)].map(x=>x[1]);
+  const turls=[...html.matchAll(/"turl":"(https:[^"]+)"/g)].map(x=>x[1]);
+  const images=[];
+  for(let i=0;i<Math.min(murls.length,turls.length,8);i++)images.push({src:turls[i],full:murls[i],link:murls[i],title:name,credit:'Bing Images'});
+  return images.length?{images}:null;
+ }catch{return null}
+}
+const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
+const PLACE_RE=/\b(city|town|village|county|state|country|capital|river|lake|mountain|mountains|island|islands|park|neighborhood|neighbourhood|district|region|province|territory|beach|valley|desert|forest|peninsula|bay|harbor|harbour|university|college|hospital|museum|stadium|bridge|castle|palace|cathedral|ocean|sea|volcano|canyon|waterfall|continent|republic|kingdom|borough|township)\b/;
+let kindCache;try{kindCache=JSON.parse(localStorage.getItem('pf-kind-v1')||'{}')}catch{kindCache={}}
+async function mentionKind(name){
+ const key=name.toLowerCase();
+ if(key in kindCache)return kindCache[key];
+ let kind='unknown';
+ try{
+  const u='https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=1&prop=description&gsrsearch='+encodeURIComponent(name);
+  const r=await fetch(u);const j=await r.json();
+  const pages=j?.query?.pages?Object.values(j.query.pages):[];
+  const pg=pages[0];
+  if(pg){
+   const titleTokens=pg.title.toLowerCase().split(/[^a-z0-9]+/);
+   const nameTokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
+   const desc=(pg.description||'').toLowerCase();
+   if(desc&&nameTokens.some(w=>titleTokens.includes(w))){
+    if(PERSON_RE.test(desc))kind='person';
+    else if(PLACE_RE.test(desc))kind='place';
+    else kind='other';
+   }
+  }
+ }catch{}
+ kindCache[key]=kind;
+ try{const ks=Object.keys(kindCache);while(ks.length>300)delete kindCache[ks.shift()];localStorage.setItem('pf-kind-v1',JSON.stringify(kindCache))}catch{}
+ return kind;
+}
+function ensureMention(it){
  if(!it||mentionState.resolved.has(it.key)||mentionState.pending.has(it.key))return;
  mentionState.pending.add(it.key);
- imageLookup(it.name).then(d=>{mentionState.pending.delete(it.key);if(mentionState.items.some(x=>x.key===it.key))mentionState.resolved.set(it.key,d)}).catch(()=>{mentionState.pending.delete(it.key);mentionState.resolved.set(it.key,null)});
+ (async()=>{
+  try{
+   const kind=await mentionKind(it.name);
+   const ok=kind==='person'||kind==='place'||(kind==='unknown'&&it.name.includes(' '));
+   if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
+   let data=await imageLookup(it.name);
+   if(!data)data=await bingImageLookup(it.name);
+   mentionState.resolved.set(it.key,data||{images:[]});
+  }catch{mentionState.resolved.set(it.key,{images:[]})}
+  finally{mentionState.pending.delete(it.key)}
+ })();
 }
 function updateMentionCard(){
  const card=$('mentionCard');if(!card)return;
@@ -256,22 +309,27 @@ function updateMentionCard(){
   if(latest>=0&&t-latest<=50&&(!cur||latest>cur.latest))cur={it,latest};
   if(!upcoming&&it.times[0]>t)upcoming=it;
  }
- if(upcoming)ensureMentionImage(upcoming);
+ if(upcoming)ensureMention(upcoming);
  if(!cur){if(mentionState.shownKey){mentionState.shownKey=null;card.hidden=true}return}
- ensureMentionImage(cur.it);
+ ensureMention(cur.it);
  const d=mentionState.resolved.get(cur.it.key);
- if(!d)return;
+ if(!d||d.rejected)return;
  if(mentionState.shownKey===cur.it.key)return;
  mentionState.shownKey=cur.it.key;
- const im=d.images[0];
- card.innerHTML=`<img src="${esc(im.src)}" alt="">`+`<div class="mention-body"><h4>${esc(cur.it.name)}</h4><p>${esc(im.title||'')}</p><small>Mentioned at ${fmt(cur.latest)} · Photo via Openverse${im.credit?' · '+esc(im.credit):''}</small></div>`;
+ if(d.images?.length){
+  const im=d.images[0];
+  card.innerHTML=`<img src="${esc(im.src)}" alt="">`+`<div class="mention-body"><h4>${esc(cur.it.name)}</h4><p>${esc(im.title||'')}</p><small>Mentioned at ${fmt(cur.latest)} · Photo via ${esc(im.credit==='Bing Images'?'Bing Images':'Openverse')}${im.credit&&im.credit!=='Bing Images'?' · '+esc(im.credit):''}</small></div>`;
+ }else{
+  const initials=cur.it.name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();
+  card.innerHTML=`<div class="mention-mono" aria-hidden="true">${esc(initials)}</div>`+`<div class="mention-body"><h4>${esc(cur.it.name)}</h4><p>Tap to see photos</p><small>Mentioned at ${fmt(cur.latest)}</small></div>`;
+ }
  card.hidden=false;
 }
 function openMention(){
  const key=mentionState.shownKey;if(!key)return;
  const it=mentionState.items.find(x=>x.key===key);
- const d=mentionState.resolved.get(key);if(!it||!d)return;
- modal(`<h2>${esc(it.name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||it.name)}" loading="lazy"></a>`).join('')}</div><p><a href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent(it.name)}" target="_blank" rel="noopener">More images on Google Images ↗</a></p><button onclick="closeModal()">Close</button>`);
+ const d=mentionState.resolved.get(key);if(!it||!d||d.rejected)return;
+ modal(`<h2>${esc(it.name)}</h2>${d.images?.length?`<div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||it.name)}" loading="lazy"></a>`).join('')}</div>`:'<p class="muted">No photos found in the built-in image search for this name.</p>'}<p><a href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent(it.name)}" target="_blank" rel="noopener">See photos on Google Images ↗</a></p><button onclick="closeModal()">Close</button>`);
 }
 function nextEpisode(){const id=S.current;if(!id||!S.episodes[id])return;if(!S.played[id]){S.played[id]=Date.now();S.positions[id]=0}S.queue=S.queue.filter(x=>x!==id);let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];if(!next){const eps=Object.values(S.episodes).filter(e=>e.show===S.episodes[id].show).sort((a,b)=>(a.date||0)-(b.date||0));const idx=eps.findIndex(e=>e.id===id);const cand=eps[idx+1];if(cand)next=cand.id}save();if(next)playEpisode(next,0);else{toast('No next episode available');render()}}
 function speedDialog(){cyclePlaybackSpeed()}
