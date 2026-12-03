@@ -114,11 +114,13 @@ test('bingImageLookup drops results whose titles lack the surname',async()=>{
  const slice=source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE='));
  const html='x {"murl":"https://img/her.jpg","turl":"https://th/her.jpg","purl":"https://news/1","t":"Kenia Monge vigil held in Denver"} y {"murl":"https://img/kenya.jpg","turl":"https://th/kenya.jpg","purl":"https://travel/2","t":"Kenya safari tours and landscapes"} z';
  ctx3.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};
+ ctx3.URL=URL;
  vm.runInContext(slice,ctx3);
  const out=await ctx3.bingImageLookup('Kenia Monge');
  assert.ok(out&&out.images.length===1);
  assert.equal(out.images[0].full,'https://img/her.jpg');
  assert.equal(out.images[0].title,'Kenia Monge vigil held in Denver');
+ assert.equal(out.images[0].credit,'news','Bing credit is the source site domain');
 });
 
 test('ensureMention asks Bing before the photo library for people only',async()=>{

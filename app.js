@@ -245,7 +245,7 @@ async function prepareMentions(id){
  const showTitle=(S.shows[S.episodes[id]?.show]?.title||'').toLowerCase();
  if(showTitle)mentionState.items=mentionState.items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v3')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v4')||'{}')}catch{imgCache={}}
 async function imageLookup(name){
  const key=name.toLowerCase();
  if(key in imgCache)return imgCache[key];
@@ -262,7 +262,7 @@ async function imageLookup(name){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v3',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v4',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name){
@@ -281,7 +281,9 @@ async function bingImageLookup(name){
     if(!m||!t||seen.has(m))continue;seen.add(m);
     const title=(o.match(/"t":"([^"]*)"/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
     if(multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
-    images.push({src:t,full:m,link:o.match(/"purl":"(https:[^"]+)"/)?.[1]||m,title:title||name,credit:'Bing Images'});
+    const pu=o.match(/"purl":"(https:[^"]+)"/)?.[1]||'';
+    let credit='Bing Images';try{credit=new URL(pu).hostname.replace(/^www\./,'')||credit}catch{}
+    images.push({src:t,full:m,link:pu||m,title:title||name,credit});
     if(images.length>=8)break;
    }
    return images;
@@ -351,24 +353,26 @@ function updateMentionCard(){
  for(const it of mentionState.items){
   let latest=-1;
   for(const x of it.times){if(x<=t)latest=x;else break}
-  if(latest>=0&&t-latest<=50&&(!cur||latest>cur.latest))cur={it,latest};
+  if(latest>=0&&t-latest<=10&&(!cur||latest>cur.latest))cur={it,latest};
   if(!upcoming&&it.times[0]>t)upcoming=it;
  }
  if(upcoming)ensureMention(upcoming);
+ for(const it of mentionState.items){const nt=it.times.find(x=>x>t);if(nt&&nt-t<=30)ensureMention(it)}
  if(!cur){if(mentionState.shownKey){mentionState.shownKey=null;card.hidden=true}return}
  ensureMention(cur.it);
+ if(mentionState.dismissedFor===cur.it.key+':'+cur.latest){card.hidden=true;return}
  const d=mentionState.resolved.get(cur.it.key);
  if(!d||d.rejected)return;
- if(mentionState.shownKey===cur.it.key)return;
- mentionState.shownKey=cur.it.key;
- if(d.images?.length){
-  const im=d.images[0];
-  card.innerHTML=`<img src="${esc(im.src)}" alt="">`+`<div class="mention-body"><h4>${esc(cur.it.name)}</h4><p>${esc(im.title||'')}</p><small>Mentioned at ${fmt(cur.latest)} · Photo via ${esc(im.credit==='Bing Images'?'Bing Images':'Openverse')}${im.credit&&im.credit!=='Bing Images'?' · '+esc(im.credit):''}</small></div>`;
- }else{
-  const initials=cur.it.name.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();
-  card.innerHTML=`<div class="mention-mono" aria-hidden="true">${esc(initials)}</div>`+`<div class="mention-body"><h4>${esc(cur.it.name)}</h4><p>Tap to see photos</p><small>Mentioned at ${fmt(cur.latest)}</small></div>`;
- }
+ if(!d.images?.length){card.hidden=true;return}
+ if(mentionState.shownKey===cur.it.key&&mentionState.shownLatest===cur.latest)return;
+ mentionState.shownKey=cur.it.key;mentionState.shownLatest=cur.latest;
+ const im=d.images[0];
+ card.innerHTML=`<div class="mention-photo"><img src="${esc(im.src)}" alt=""><span class="mention-credit">Photo: ${esc(im.credit||'Openverse')}</span></div><div class="mention-body"><h4>${esc(cur.it.name)}</h4></div>`;
  card.hidden=false;
+}
+function dismissMention(){
+ const card=$('mentionCard');if(card)card.hidden=true;
+ if(mentionState.shownKey)mentionState.dismissedFor=mentionState.shownKey+':'+mentionState.shownLatest;
 }
 function openPhotoLookup(){
  const pre=mentionState?.current?.it?.name||'';
