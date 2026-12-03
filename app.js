@@ -193,6 +193,29 @@ function extractMentions(lines){
   const host=multis.find(m=>nearName(e.key,m.key.split(' ')[0]));
   if(host){host.times.push(...e.times);host.times.sort((a,b)=>a-b);host.count+=e.count;found.delete(e.key)}
  }
+ // A long run ending in a known full name belongs to that name (Friends of Kenia Monge).
+ for(const e of [...found.values()]){
+  if(!found.has(e.key))continue;
+  const parts=e.key.split(' ');
+  if(parts.length>2){
+   const host=found.get(parts.slice(-2).join(' '));
+   if(host&&host!==e){host.times.push(...e.times);host.times.sort((a,b)=>a-b);host.count+=e.count;found.delete(e.key)}
+  }
+ }
+ // Merge garbled duplicates of the same full name (Kenia Monge / Kenya Monhe).
+ const multiList=[...found.values()].filter(e=>e.name.includes(' '));
+ for(let i=0;i<multiList.length;i++){
+  for(let j=i+1;j<multiList.length;j++){
+   const A=multiList[i],B=multiList[j];
+   if(!found.has(A.key)||!found.has(B.key))continue;
+   const aw=A.key.split(' '),bw=B.key.split(' ');
+   if(aw.length===bw.length&&aw.every((w,k)=>nearName(w,bw[k]))){
+    const keep=A.count>=B.count?A:B,drop=keep===A?B:A;
+    keep.times.push(...drop.times);keep.times.sort((a,b)=>a-b);keep.count+=drop.count;keep.mid=keep.mid||drop.mid;
+    found.delete(drop.key);
+   }
+  }
+ }
  let items=[...found.values()].filter(e=>{
   const multi=e.name.includes(' ');
   return multi?e.count>=1:(e.mid&&e.count>=2);
@@ -232,8 +255,10 @@ async function imageLookup(name){
   const r=await fetch(u);const j=await r.json();
   const tokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
   const usable=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()}));
-  const onTopic=usable.filter(x=>tokens.some(w=>x.title.toLowerCase().includes(w)));
-  const images=(onTopic.length?onTopic:usable).slice(0,8);
+  const lastToken=tokens[tokens.length-1];
+  const scored=usable.map(x=>{const lt=x.title.toLowerCase();return{x,all:tokens.every(w=>lt.includes(w)),last:lastToken?lt.includes(lastToken):true}}).filter(y=>y.last);
+  scored.sort((a,b)=>(b.all?1:0)-(a.all?1:0));
+  const images=scored.map(y=>y.x).slice(0,8);
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
@@ -283,7 +308,8 @@ async function mentionKind(name){
    const titleTokens=pg.title.toLowerCase().split(/[^a-z0-9]+/);
    const nameTokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
    const desc=(pg.description||'').toLowerCase();
-   if(desc&&nameTokens.some(w=>titleTokens.includes(w))){
+   const titleMatch=name.includes(' ')?nameTokens.every(w=>titleTokens.includes(w)):nameTokens.some(w=>titleTokens.includes(w));
+   if(desc&&titleMatch){
     if(PERSON_RE.test(desc))kind='person';
     else if(PLACE_RE.test(desc))kind='place';
     else kind='other';

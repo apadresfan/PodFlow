@@ -78,3 +78,33 @@ test('contractions, greetings and ID-style tokens never become mentions',()=>{
  assert.ok(!names.some(n=>/IDs/i.test(n)));
  assert.deepEqual(names,[]);
 });
+
+test('garbled duplicates of the same full name merge into one person',()=>{
+ const items=extractMentions([
+  {t:10,text:'Kenia Monge was last seen leaving the party that night.'},
+  {t:40,text:'Detectives said Kenya Monhe had been reported missing by her family.'},
+  {t:70,text:'Friends of Kenia Monge gathered for a vigil in Denver.'},
+ ]);
+ const fam=items.filter(i=>/monge|monhe/i.test(i.name));
+ assert.equal(fam.length,1);
+ assert.equal(fam[0].name,'Kenia Monge');
+ assert.deepEqual(fam[0].times,[10,40,70]);
+});
+
+test('imageLookup keeps only full-name photos carrying the surname token',async()=>{
+ const ctx2=vm.createContext({});
+ const slice=source.slice(source.indexOf('let imgCache'),source.indexOf('async function bingImageLookup'));
+ const store={};
+ ctx2.localStorage={getItem:k=>store[k]??null,setItem:(k,v)=>{store[k]=v}};
+ ctx2.fetch=async()=>({ok:true,json:async()=>({results:[
+  {title:'Kenya safari landscape',creator:'A',license:'by',url:'https://img/kenya.jpg',foreign_landing_url:'https://x/1'},
+  {title:'Vigil for Kenia Monge in Denver',creator:'B',license:'by',url:'https://img/monge.jpg',foreign_landing_url:'https://x/2'},
+ ]})});
+ ctx2.setTimeout=setTimeout;ctx2.clearTimeout=clearTimeout;
+ vm.runInContext(slice,ctx2);
+ const out=await ctx2.imageLookup('Kenia Monge');
+ assert.ok(out&&out.images.length===1);
+ assert.equal(out.images[0].src,'https://img/monge.jpg');
+ const out2=await ctx2.imageLookup('Kenya Monhe');
+ assert.equal(out2,null);
+});
