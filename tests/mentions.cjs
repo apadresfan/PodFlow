@@ -40,3 +40,27 @@ test('extractMentions ignores untimestamped or empty lines',()=>{
  assert.deepEqual(extractMentions([{t:null,text:'Warren Buffett in Omaha.'},{text:'No time here'}]),[]);
  assert.deepEqual(extractMentions([]),[]);
 });
+
+const lines2=[
+ {t:0,text:'This week we cover the disappearance of a young woman from Denver.'},
+ {t:12,text:'Her name was Kenia Monge and she was nineteen years old.'},
+ {t:30,text:'Police said Kenia had gone to a concert that night in Denver.'},
+ {t:44,text:'Witnesses later said Kenya was seen near the light rail station.'},
+];
+
+test('bare first names merge into the full name, including spelling variants',()=>{
+ const items=extractMentions(lines2);
+ const names=items.map(i=>i.name);
+ assert.ok(names.includes('Kenia Monge'));
+ assert.ok(!names.includes('Kenia'));
+ assert.ok(!names.includes('Kenya'));
+ assert.deepEqual(items.find(i=>i.name==='Kenia Monge').times,[12,30,44]);
+});
+
+test('a full name mentioned only once is kept',()=>{
+ const items=extractMentions([
+  {t:5,text:'Detectives identified the driver as Marcus Webb.'},
+  {t:9,text:'He said nothing else about it.'},
+ ]);
+ assert.ok(items.map(i=>i.name).includes('Marcus Webb'));
+});

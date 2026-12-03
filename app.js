@@ -146,11 +146,24 @@ function finish(){let id=S.current;if(!id)return;if(!S.played[id])stats().comple
 // Live mention cards: as playback passes names in the transcript, search
 // the web (Openverse) for photos and show one in the full player.
 const MENTION_STOP=new Set(('i,the,a,an,and,but,or,so,it,he,she,we,they,you,this,that,there,here,what,when,where,who,why,how,if,in,on,at,to,of,for,with,as,by,is,are,was,were,be,been,not,no,yes,well,okay,ok,right,now,then,just,like,thanks,thank,welcome,hello,hi,yeah,oh,let,lets,one,first,second,january,february,march,april,may,june,july,august,september,october,november,december,monday,tuesday,wednesday,thursday,friday,saturday,sunday,u.s,u.s.a,us').split(','));
+function nearName(a,b){
+ if(a===b)return true;
+ if(a.length<4||b.length<4)return false;
+ if(a.slice(0,4)===b.slice(0,4))return true;
+ let prev=Array.from({length:b.length+1},(_,j)=>j);
+ for(let i=1;i<=a.length;i++){
+  const cur=[i];
+  for(let j=1;j<=b.length;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+  prev=cur;
+ }
+ return prev[b.length]<=1;
+}
 function extractMentions(lines){
  const found=new Map();
  const runRe=/[A-Z][A-Za-z'’.-]*(?:\s+(?:[A-Z][A-Za-z'’.-]*|of|the|de|and|for|&))*/g;
+ let prevEnds=true;
  for(const line of lines||[]){
-  const t=Number(line?.t);if(!Number.isFinite(t)||!line?.text)continue;
+  if(line?.t==null||!line?.text)continue;const t=Number(line.t);if(!Number.isFinite(t))continue;
   const text=String(line.text);let m;
   runRe.lastIndex=0;
   while((m=runRe.exec(text))){
@@ -161,22 +174,32 @@ function extractMentions(lines){
    if(name.length<3)continue;
    const parts=name.toLowerCase().split(/\s+/);
    if(parts.every(w=>MENTION_STOP.has(w.replace(/[.']/g,''))))continue;
-   const sentenceStart=m.index===0||/[.!?]\s$/.test(text.slice(0,m.index));
+   const sentenceStart=m.index===0?prevEnds:/[.!?]\s$/.test(text.slice(0,m.index));
    const key=name.toLowerCase();
    let e=found.get(key);
    if(!e){e={name,key,times:[],count:0,mid:false};found.set(key,e)}
    e.count++;e.times.push(t);if(!sentenceStart)e.mid=true;
   }
+  prevEnds=/[.!?]['"’)]?\s*$/.test(text);
+ }
+ // A bare first name belongs to the full name it matches (Kenia -> Kenia
+ // Monge), including near-spellings a transcript often makes (Kenya).
+ const multis=[...found.values()].filter(e=>e.name.includes(' '));
+ for(const e of [...found.values()]){
+  if(e.name.includes(' '))continue;
+  const host=multis.find(m=>nearName(e.key,m.key.split(' ')[0]));
+  if(host){host.times.push(...e.times);host.times.sort((a,b)=>a-b);host.count+=e.count;found.delete(e.key)}
  }
  let items=[...found.values()].filter(e=>{
   const multi=e.name.includes(' ');
-  return multi?(e.mid||e.count>=2):(e.mid&&e.count>=2);
+  return multi?e.count>=1:(e.mid&&e.count>=2);
  });
  const lasts=new Set(items.filter(e=>e.name.includes(' ')).map(e=>e.key.split(' ').pop()));
  items=items.filter(e=>e.name.includes(' ')||!lasts.has(e.key));
  items.sort((a,b)=>a.times[0]-b.times[0]);
- return items.slice(0,60).map(e=>({name:e.name,key:e.key,times:e.times}));
+ return items.slice(0,60).map(e=>({name:e.name,key:e.key,times:[...e.times].sort((a,b)=>a-b)}));
 }
+
 let mentionState={id:null,items:[],resolved:new Map(),pending:new Set(),shownKey:null,token:0,preparing:false,done:false,lastTry:0};
 async function prepareMentions(id){
  if(!id||mentionState.preparing&&mentionState.id===id)return;
@@ -193,6 +216,8 @@ async function prepareMentions(id){
  if(!lines?.length)return;
  mentionState.done=complete;
  mentionState.items=extractMentions(lines);
+ const showTitle=(S.shows[S.episodes[id]?.show]?.title||'').toLowerCase();
+ if(showTitle)mentionState.items=mentionState.items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v1')||'{}')}catch{imgCache={}}
 async function imageLookup(name){
