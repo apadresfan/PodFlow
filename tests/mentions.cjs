@@ -123,25 +123,26 @@ test('bingImageLookup drops results whose titles lack the surname',async()=>{
  assert.equal(out.images[0].credit,'news','Bing credit is the source site domain');
 });
 
-test('ensureMention asks Bing before the photo library for people only',async()=>{
+test('ensureMention search order: Bing first for people, loose retry for unknown full names',async()=>{
  const slice=source.slice(source.indexOf('function ensureMention(it){'),source.indexOf('function updateMentionCard(){'));
  assert.ok(slice.includes('ensureMention'),'ensureMention slice present');
- const run=async(kind)=>{
+ const run=async(kind,{name='Some Name',ov={images:[{src:'ov'}]},bing={images:[{src:'bing'}]}}={})=>{
   const calls=[];
   const ctx4=vm.createContext({});
   ctx4.mentionState={resolved:new Map(),pending:new Set(),current:null};
   ctx4.mentionKind=async()=>kind;
-  ctx4.imageLookup=async()=>{calls.push('openverse');return{images:[{src:'ov'}]}};
-  ctx4.bingImageLookup=async()=>{calls.push('bing');return{images:[{src:'bing'}]}};
+  ctx4.imageLookup=async()=>{calls.push('openverse');return ov};
+  ctx4.bingImageLookup=async(n,loose)=>{calls.push('bing:'+!!loose);return bing};
   vm.runInContext(slice,ctx4);
-  ctx4.ensureMention({key:'x',name:'Some Name'});
+  ctx4.ensureMention({key:'x',name});
   await new Promise(r=>setTimeout(r,30));
   return calls;
  };
- assert.deepEqual(await run('person'),['bing'],'people: Bing first, library untouched when Bing hits');
+ assert.deepEqual(await run('person'),['bing:true'],'people: Bing first with loose retry armed');
  assert.deepEqual(await run('place'),['openverse'],'places: library first');
+ assert.deepEqual(await run('unknown',{ov:null}),['openverse','bing:true'],'unknown full names (Kenya Monhe) get the loose retry too');
+ assert.deepEqual(await run('unknown',{name:'Blorp'}),[],'unknown single words are rejected before any search');
 });
-
 test('bingImageLookup loose retry rescues a garbled surname, strict stays empty',async()=>{
  const slice=source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE='));
  const html='x {"murl":"https://img/her.jpg","turl":"https://th/her.jpg","purl":"https://news/1","t":"Kenia Monge vigil held in Denver"} y {"murl":"https://img/her2.jpg","turl":"https://th/her2.jpg","purl":"https://news/2","t":"Family of Kenia Monge speaks out"} z';

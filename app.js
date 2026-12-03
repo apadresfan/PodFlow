@@ -340,7 +340,7 @@ function ensureMention(it){
    if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
    let data;
    if(kind==='person'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name)}
-   else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name)}
+   else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name,kind==='unknown')}
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
@@ -378,9 +378,22 @@ function dismissMention(){
  const card=$('mentionCard');if(card)card.hidden=true;
  if(mentionState.shownKey)mentionState.dismissedFor=mentionState.shownKey+':'+mentionState.shownLatest;
 }
+async function mentionReport(){
+ const id=S.current;if(!id){toast('Choose an episode first');return}
+ modal('<h2>Popup report</h2><p class="muted">Building report\u2026</p>');
+ const rec=await storedTranscript(id).catch(()=>null);
+ const out=['PodFlow mention popup report','Version: '+APP_VERSION,'Episode: '+(S.episodes[id]?.title||''),'Playback position: '+fmt(audio.currentTime||0),'Transcript lines: '+(rec?.lines?.length||0),'Transcript source: '+(rec?.source||'None'),'Transcript complete: '+!!rec?.complete,'Popup state ready: '+(mentionState.id===id),'Names found in this episode: '+mentionState.items.length,''];
+ if(!mentionState.items.length)out.push('(none \u2014 the app found no names in this transcript)');
+ for(const it of mentionState.items.slice(0,40)){
+  const d=mentionState.resolved.get(it.key);
+  const status=!d?(mentionState.pending.has(it.key)?'searching\u2026':'not searched yet'):d.rejected?'rejected by the people/places check':(d.images?.length?d.images.length+' photo(s) found':'no photo found');
+  out.push(it.name+' \u2014 mentioned '+it.times.length+'\u00d7, first at '+fmt(it.times[0])+' \u2014 '+(kindCache[it.key]||'not classified')+' \u2014 '+status);
+ }
+ modal(`<h2>Popup report</h2><textarea readonly rows="14" style="width:100%;box-sizing:border-box;font-size:13px;user-select:text;-webkit-user-select:text">${esc(out.join('\n'))}</textarea><button onclick="closeModal()">Close</button>`);
+}
 function openPhotoLookup(){
  const pre=mentionState?.current?.it?.name||'';
- modal(`<h2>Photo lookup</h2><p class="muted">Photos of a person or place — type a name from the episode.</p><input id="photoName" type="text" placeholder="Name" value="${esc(pre)}" autocomplete="off" onkeydown="if(event.key==='Enter')runPhotoLookup()" style="width:100%;padding:10px;margin:10px 0;box-sizing:border-box"><button onclick="runPhotoLookup()">Show photos</button> <button onclick="closeModal()">Cancel</button>`);
+ modal(`<h2>Photo lookup</h2><p class="muted">Photos of a person or place — type a name from the episode.</p><input id="photoName" type="text" placeholder="Name" value="${esc(pre)}" autocomplete="off" onkeydown="if(event.key==='Enter')runPhotoLookup()" style="width:100%;padding:10px;margin:10px 0;box-sizing:border-box"><button onclick="runPhotoLookup()">Show photos</button> <button onclick="mentionReport()">Popup report</button> <button onclick="closeModal()">Cancel</button>`);
  setTimeout(()=>{const i=document.getElementById('photoName');if(i){i.focus();i.select()}},60);
 }
 async function runPhotoLookup(){
@@ -389,7 +402,7 @@ async function runPhotoLookup(){
  const kind=await mentionKind(name);
  let d;
  if(kind==='person'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name)}
- else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name)}
+ else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,kind==='unknown')}
  const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
  if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
  modal(`<h2>${esc(name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images \u2197</a></p><button onclick="closeModal()">Close</button>`);
