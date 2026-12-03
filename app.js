@@ -369,6 +369,20 @@ function updateMentionCard(){
  }
  card.hidden=false;
 }
+function openPhotoLookup(){
+ const pre=mentionState?.current?.it?.name||'';
+ modal(`<h2>Photo lookup</h2><p class="muted">Photos of a person or place — type a name from the episode.</p><input id="photoName" type="text" placeholder="Name" value="${esc(pre)}" autocomplete="off" onkeydown="if(event.key==='Enter')runPhotoLookup()" style="width:100%;padding:10px;margin:10px 0;box-sizing:border-box"><button onclick="runPhotoLookup()">Show photos</button> <button onclick="closeModal()">Cancel</button>`);
+ setTimeout(()=>{const i=document.getElementById('photoName');if(i){i.focus();i.select()}},60);
+}
+async function runPhotoLookup(){
+ const name=document.getElementById('photoName')?.value.trim();if(!name)return;
+ modal(`<h2>${esc(name)}</h2><p class="muted">Searching for photos\u2026</p>`);
+ let d=await imageLookup(name);
+ if(!d)d=await bingImageLookup(name);
+ const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
+ if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
+ modal(`<h2>${esc(name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images \u2197</a></p><button onclick="closeModal()">Close</button>`);
+}
 function openMention(){
  const key=mentionState.shownKey;if(!key)return;
  const it=mentionState.items.find(x=>x.key===key);
