@@ -245,7 +245,7 @@ async function prepareMentions(id){
  const showTitle=(S.shows[S.episodes[id]?.show]?.title||'').toLowerCase();
  if(showTitle)mentionState.items=mentionState.items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v2')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v3')||'{}')}catch{imgCache={}}
 async function imageLookup(name){
  const key=name.toLowerCase();
  if(key in imgCache)return imgCache[key];
@@ -262,7 +262,7 @@ async function imageLookup(name){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v2',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v3',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name){
@@ -271,14 +271,18 @@ async function bingImageLookup(name){
   if(!http)return null;
   const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
   const parse=html=>{
-   const clean=String(html||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
-   const murls=[...clean.matchAll(/"murl":"(https:[^"]+)"/g)].map(x=>x[1]);
-   const turls=[...clean.matchAll(/"turl":"(https:[^"]+)"/g)].map(x=>x[1]);
-   const purls=[...clean.matchAll(/"purl":"(https:[^"]+)"/g)].map(x=>x[1]);
+   const clean=String(html||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&').replace(/\\u002f/g,'/');
+   const objs=clean.match(/\{[^{}]*"murl":"[^"]+"[^{}]*\}/g)||[];
+   const lastTok=name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).pop()||'';
+   const multi=name.trim().includes(' ');
    const images=[];const seen=new Set();
-   for(let i=0;i<Math.min(murls.length,turls.length,8);i++){
-    if(seen.has(murls[i]))continue;seen.add(murls[i]);
-    images.push({src:turls[i],full:murls[i],link:purls[i]||murls[i],title:name,credit:'Bing Images'});
+   for(const o of objs){
+    const m=o.match(/"murl":"(https:[^"]+)"/)?.[1],t=o.match(/"turl":"(https:[^"]+)"/)?.[1];
+    if(!m||!t||seen.has(m))continue;seen.add(m);
+    const title=(o.match(/"t":"([^"]*)"/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
+    if(multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
+    images.push({src:t,full:m,link:o.match(/"purl":"(https:[^"]+)"/)?.[1]||m,title:title||name,credit:'Bing Images'});
+    if(images.length>=8)break;
    }
    return images;
   };
@@ -294,7 +298,7 @@ async function bingImageLookup(name){
 }
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
 const PLACE_RE=/\b(city|town|village|county|state|country|capital|river|lake|mountain|mountains|island|islands|park|neighborhood|neighbourhood|district|region|province|territory|beach|valley|desert|forest|peninsula|bay|harbor|harbour|university|college|hospital|museum|stadium|bridge|castle|palace|cathedral|ocean|sea|volcano|canyon|waterfall|continent|republic|kingdom|borough|township)\b/;
-let kindCache;try{kindCache=JSON.parse(localStorage.getItem('pf-kind-v1')||'{}')}catch{kindCache={}}
+let kindCache;try{kindCache=JSON.parse(localStorage.getItem('pf-kind-v2')||'{}')}catch{kindCache={}}
 async function mentionKind(name){
  const key=name.toLowerCase();
  if(key in kindCache)return kindCache[key];
@@ -317,7 +321,7 @@ async function mentionKind(name){
   }
  }catch{}
  kindCache[key]=kind;
- try{const ks=Object.keys(kindCache);while(ks.length>300)delete kindCache[ks.shift()];localStorage.setItem('pf-kind-v1',JSON.stringify(kindCache))}catch{}
+ try{const ks=Object.keys(kindCache);while(ks.length>300)delete kindCache[ks.shift()];localStorage.setItem('pf-kind-v2',JSON.stringify(kindCache))}catch{}
  return kind;
 }
 function ensureMention(it){
