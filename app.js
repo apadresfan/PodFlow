@@ -139,10 +139,120 @@ let fullArtKey='';
 function expandPlayer(on){if(on&&!S.episodes[S.current]){toast('Choose an episode first.');return}if(on)document.body.classList.remove('driving');document.body.classList.toggle('now-expanded',on);$('fullPlayer').setAttribute('aria-hidden',String(!on));if(on){renderPlayer();$('fullCollapse').focus({preventScroll:true})}else $('now').focus({preventScroll:true})}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('modal').open&&document.body.classList.contains('now-expanded'))expandPlayer(false)});
 function renderFullPlayer(e){const key=e?.id+'|'+e?.art;if(fullArtKey!==key){$('fullArt').innerHTML=art(e);fullArtKey=key}$('fullTitle').textContent=e?.title||'Nothing playing';$('fullShow').textContent=S.shows[e?.show]?.title||'PodFlow';$('fullOffline').textContent=S.downloads[e?.id]?'✓ Available offline':'';$('fullBack').textContent='↶ '+S.settings.back;$('fullForward').textContent=S.settings.forward+' ↷';$('fullPlay').textContent=audio.paused?'▶':'Ⅱ';$('fullPlay').setAttribute('aria-label',audio.paused?'Play':'Pause');updateSpeedLabels();$('minimalAds').setAttribute('aria-pressed',String(!!S.settings.adSkip));}
-function renderPlayer(){syncMediaState();const hp=$('homePlay');if(hp){hp.textContent=audio.paused?'▶':'Ⅱ';hp.setAttribute('aria-label',audio.paused?'Play':'Pause');updateSpeedLabels();$('homeAds').setAttribute('aria-pressed',String(!!S.settings.adSkip))}let e=S.episodes[S.current];$('now').innerHTML=art(e)+`<div style="min-width:0"><h3>${esc(e?.title||'Nothing playing')}</h3><small>${esc(S.shows[e?.show]?.title||'PodFlow')}</small></div>`;$('driveTitle').textContent=e?.title||'Nothing playing';$('back').textContent='↶ '+S.settings.back;$('forward').textContent=S.settings.forward+' ↷';$('play').textContent=audio.paused?'▶':'Ⅱ';$('drivePlay').textContent=audio.paused?'Play':'Pause';updateSpeedLabels();renderFullPlayer(e);updateTime();adStatus()}
+function renderPlayer(){syncMediaState();const hp=$('homePlay');if(hp){hp.textContent=audio.paused?'▶':'Ⅱ';hp.setAttribute('aria-label',audio.paused?'Play':'Pause');updateSpeedLabels();$('homeAds').setAttribute('aria-pressed',String(!!S.settings.adSkip))}let e=S.episodes[S.current];$('now').innerHTML=art(e)+`<div style="min-width:0"><h3>${esc(e?.title||'Nothing playing')}</h3><small>${esc(S.shows[e?.show]?.title||'PodFlow')}</small></div>`;$('driveTitle').textContent=e?.title||'Nothing playing';$('back').textContent='↶ '+S.settings.back;$('forward').textContent=S.settings.forward+' ↷';$('play').textContent=audio.paused?'▶':'Ⅱ';$('drivePlay').textContent=audio.paused?'Play':'Pause';updateSpeedLabels();renderFullPlayer(e);updateTime();adStatus();updateMentionCard()}
 function updateTime(){const hs=$('homeSeek');if(hs){const d=audio.duration||S.episodes[S.current]?.length||0;hs.max=d||100;if(document.activeElement!==hs)hs.value=audio.currentTime||0;$('homeElapsed').textContent=fmt(audio.currentTime);$('homeDuration').textContent=fmt(d)}drawSmartTimeline();followTranscript();$('elapsed').textContent=fmt(audio.currentTime);$('duration').textContent=fmt(audio.duration||S.episodes[S.current]?.length);$('seek').max=Number.isFinite(audio.duration)?audio.duration:100;$('seek').value=audio.currentTime||0;$('fullSeek').max=$('seek').max;$('fullSeek').value=$('seek').value;$('fullElapsed').textContent=fmt(audio.currentTime);$('fullRemaining').textContent=fmt(audio.duration||S.episodes[S.current]?.length||0);if('mediaSession'in navigator&&Number.isFinite(audio.duration)&&audio.duration>0)try{navigator.mediaSession.setPositionState({duration:audio.duration,position:Math.min(audio.currentTime,audio.duration),playbackRate:audio.playbackRate})}catch{}}
 $('fullSeek').oninput=()=>{if(audio.src)audio.currentTime=Number($('fullSeek').value)};$('seek').oninput=()=>{if(audio.src)audio.currentTime=Number($('seek').value)};audio.addEventListener('timeupdate',()=>{recordListening();maybeSkipCommercial();maybeSkipSilence();updateTime();if(Date.now()-lastSave>3000){lastSave=Date.now();persistPosition()}let outro=S.shows[S.episodes[S.current]?.show]?.settings?.outro||0;if(outro>0&&Number.isFinite(audio.duration)&&audio.duration>outro&&audio.currentTime>=audio.duration-outro&&!audio.paused)finish()});audio.addEventListener('ratechange',updateSpeedLabels);audio.addEventListener('play',renderPlayer);audio.addEventListener('pause',()=>{persistPosition();renderPlayer()});audio.addEventListener('ended',finish);audio.addEventListener('error',()=>{if(audio.src)toast('Audio could not be loaded. Check the feed or file format.')});window.addEventListener('pagehide',persistPosition);audio.addEventListener('seeking',resetListeningClock);audio.addEventListener('pause',resetListeningClock);
 function finish(){let id=S.current;if(!id)return;if(!S.played[id])stats().completed++;audio.pause();S.played[id]=Date.now();S.positions[id]=0;save();if(sleepEpisode){sleepEpisode=false;toast('Sleep timer finished');render();return}let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];save();if(next)playEpisode(next,0);else render()}
+// Live mention cards: as playback passes names in the transcript, show a
+// Wikipedia photo + summary card in the full player.
+const MENTION_STOP=new Set(('i,the,a,an,and,but,or,so,it,he,she,we,they,you,this,that,there,here,what,when,where,who,why,how,if,in,on,at,to,of,for,with,as,by,is,are,was,were,be,been,not,no,yes,well,okay,ok,right,now,then,just,like,thanks,thank,welcome,hello,hi,yeah,oh,let,lets,one,first,second,january,february,march,april,may,june,july,august,september,october,november,december,monday,tuesday,wednesday,thursday,friday,saturday,sunday,u.s,u.s.a,us').split(','));
+function extractMentions(lines){
+ const found=new Map();
+ const runRe=/[A-Z][A-Za-z'’.-]*(?:\s+(?:[A-Z][A-Za-z'’.-]*|of|the|de|and|for|&))*/g;
+ for(const line of lines||[]){
+  const t=Number(line?.t);if(!Number.isFinite(t)||!line?.text)continue;
+  const text=String(line.text);let m;
+  runRe.lastIndex=0;
+  while((m=runRe.exec(text))){
+   let words=m[0].replace(/\s+/g,' ').trim().split(' ');
+   while(words.length>1&&/^(of|the|de|and|for|&)$/i.test(words[words.length-1]))words.pop();
+   while(words.length>1&&MENTION_STOP.has(words[0].toLowerCase().replace(/[.']/g,'')))words.shift();
+   let name=words.join(' ').replace(/['’]s$/,'').replace(/[.,'-]+$/,'').trim();
+   if(name.length<3)continue;
+   const parts=name.toLowerCase().split(/\s+/);
+   if(parts.every(w=>MENTION_STOP.has(w.replace(/[.']/g,''))))continue;
+   const sentenceStart=m.index===0||/[.!?]\s$/.test(text.slice(0,m.index));
+   const key=name.toLowerCase();
+   let e=found.get(key);
+   if(!e){e={name,key,times:[],count:0,mid:false};found.set(key,e)}
+   e.count++;e.times.push(t);if(!sentenceStart)e.mid=true;
+  }
+ }
+ let items=[...found.values()].filter(e=>{
+  const multi=e.name.includes(' ');
+  return multi?(e.mid||e.count>=2):(e.mid&&e.count>=2);
+ });
+ const lasts=new Set(items.filter(e=>e.name.includes(' ')).map(e=>e.key.split(' ').pop()));
+ items=items.filter(e=>e.name.includes(' ')||!lasts.has(e.key));
+ items.sort((a,b)=>a.times[0]-b.times[0]);
+ return items.slice(0,60).map(e=>({name:e.name,key:e.key,times:e.times}));
+}
+let mentionState={id:null,items:[],resolved:new Map(),shownKey:null,token:0,preparing:false,done:false,lastTry:0};
+async function prepareMentions(id){
+ if(!id||mentionState.preparing&&mentionState.id===id)return;
+ const token=(mentionState.token||0)+1;
+ mentionState={id,items:[],resolved:new Map(),shownKey:null,token,preparing:true,done:false,lastTry:Date.now()};
+ let lines=null;
+ try{const rec=await storedTranscript(id);if(rec?.lines?.length)lines=rec.lines}catch{}
+ if(!lines&&S.episodes[id]?.transcript&&navigator.onLine!==false){try{lines=parseTranscript(await fetchText(S.episodes[id].transcript))}catch{}}
+ if(mentionState.token!==token)return;
+ mentionState.preparing=false;
+ if(!lines?.length)return;
+ mentionState.done=true;
+ mentionState.items=extractMentions(lines);
+ resolveMentions(token);
+}
+let wikiCache;try{wikiCache=JSON.parse(localStorage.getItem('pf-wiki-v1')||'{}')}catch{wikiCache={}}
+async function wikiLookup(name){
+ const key=name.toLowerCase();
+ if(key in wikiCache)return wikiCache[key];
+ let out=null;
+ try{
+  const u='https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&prop=pageimages|extracts&piprop=thumbnail&pithumbsize=400&exintro=1&explaintext=1&exsentences=4&generator=search&gsrlimit=1&gsrsearch='+encodeURIComponent(name);
+  const r=await fetch(u);const j=await r.json();
+  const pages=j?.query?.pages?Object.values(j.query.pages):[];
+  const pg=pages[0];
+  if(pg&&pg.pageid){
+   const titleTokens=pg.title.toLowerCase().split(/[^a-z0-9]+/);
+   const nameTokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
+   if(nameTokens.some(w=>titleTokens.includes(w))){
+    const extract=(pg.extract||'').replace(/\s+/g,' ').trim();
+    const first=(extract.split(/(?<=[.!?])\s/)[0]||extract).slice(0,180);
+    out={title:pg.title,desc:first,text:extract.slice(0,600),img:pg.thumbnail?.source||'',url:'https://en.wikipedia.org/wiki/'+encodeURIComponent(pg.title.replace(/ /g,'_'))};
+   }
+  }
+ }catch{}
+ wikiCache[key]=out;
+ try{const ks=Object.keys(wikiCache);while(ks.length>200)delete wikiCache[ks.shift()];localStorage.setItem('pf-wiki-v1',JSON.stringify(wikiCache))}catch{}
+ return out;
+}
+async function resolveMentions(token){
+ for(const it of mentionState.items){
+  if(mentionState.token!==token)return;
+  if(mentionState.resolved.has(it.key))continue;
+  mentionState.resolved.set(it.key,await wikiLookup(it.name));
+  await new Promise(r=>setTimeout(r,120));
+ }
+}
+function updateMentionCard(){
+ const card=$('mentionCard');if(!card)return;
+ const id=S.current;
+ if(!id||!S.episodes[id]){card.hidden=true;return}
+ if(mentionState.id!==id){prepareMentions(id);card.hidden=true;return}
+ if(!mentionState.items.length){
+  card.hidden=true;
+  if(!mentionState.done&&!mentionState.preparing&&Date.now()-mentionState.lastTry>30000)prepareMentions(id);
+  return;
+ }
+ const t=audio.currentTime||0;let cur=null;
+ for(const it of mentionState.items){
+  let latest=-1;
+  for(const x of it.times){if(x<=t)latest=x;else break}
+  if(latest>=0&&t-latest<=50&&(!cur||latest>cur.latest))cur={it,latest};
+ }
+ if(!cur){if(mentionState.shownKey){mentionState.shownKey=null;card.hidden=true}return}
+ const d=mentionState.resolved.get(cur.it.key);
+ if(!d)return;
+ if(mentionState.shownKey===cur.it.key)return;
+ mentionState.shownKey=cur.it.key;
+ card.innerHTML=(d.img?`<img src="${esc(d.img)}" alt="">`:'')+`<div class="mention-body"><h4>${esc(d.title)}</h4><p>${esc(d.desc)}</p><small>Mentioned at ${fmt(cur.latest)}</small></div>`;
+ card.hidden=false;
+}
+function openMention(){
+ const key=mentionState.shownKey;if(!key)return;
+ const d=mentionState.resolved.get(key);if(!d)return;
+ modal(`<h2>${esc(d.title)}</h2>${d.img?`<img src="${esc(d.img)}" alt="" style="width:100%;max-height:260px;object-fit:cover;border-radius:12px;margin:6px 0">`:''}<p>${esc(d.text||d.desc)}</p><p><a href="${d.url}" target="_blank" rel="noopener">Read more on Wikipedia ↗</a></p><button onclick="closeModal()">Close</button>`);
+}
 function nextEpisode(){const id=S.current;if(!id||!S.episodes[id])return;if(!S.played[id]){S.played[id]=Date.now();S.positions[id]=0}S.queue=S.queue.filter(x=>x!==id);let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];if(!next){const eps=Object.values(S.episodes).filter(e=>e.show===S.episodes[id].show).sort((a,b)=>(a.date||0)-(b.date||0));const idx=eps.findIndex(e=>e.id===id);const cand=eps[idx+1];if(cand)next=cand.id}save();if(next)playEpisode(next,0);else{toast('No next episode available');render()}}
 function speedDialog(){cyclePlaybackSpeed()}
 function showSpeedMenu(){const v=currentSpeed();const options=[.5,.75,1,1.1,1.25,1.4,1.5,1.75,2,2.25,2.5,2.75,3];if(!options.some(x=>Math.abs(x-v)<.001))options.push(v);options.sort((a,b)=>a-b);modal('<h2>Playback speed</h2><p class="muted">Choose a speed to continue listening.</p><div class="speed-list">'+options.map(x=>'<button class="'+(Math.abs(x-v)<.001?'speed-selected':'')+'" aria-pressed="'+(Math.abs(x-v)<.001)+'" onclick="selectPlaybackSpeed('+x+')"><span>'+speedLabel(x)+'</span><span aria-hidden="true">'+(Math.abs(x-v)<.001?'✓':'')+'</span></button>').join('')+'</div>')}
