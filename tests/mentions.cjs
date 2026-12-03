@@ -120,3 +120,22 @@ test('bingImageLookup drops results whose titles lack the surname',async()=>{
  assert.equal(out.images[0].full,'https://img/her.jpg');
  assert.equal(out.images[0].title,'Kenia Monge vigil held in Denver');
 });
+
+test('ensureMention asks Bing before the photo library for people only',async()=>{
+ const slice=source.slice(source.indexOf('function ensureMention(it){'),source.indexOf('function updateMentionCard(){'));
+ assert.ok(slice.includes('ensureMention'),'ensureMention slice present');
+ const run=async(kind)=>{
+  const calls=[];
+  const ctx4=vm.createContext({});
+  ctx4.mentionState={resolved:new Map(),pending:new Set(),current:null};
+  ctx4.mentionKind=async()=>kind;
+  ctx4.imageLookup=async()=>{calls.push('openverse');return{images:[{src:'ov'}]}};
+  ctx4.bingImageLookup=async()=>{calls.push('bing');return{images:[{src:'bing'}]}};
+  vm.runInContext(slice,ctx4);
+  ctx4.ensureMention({key:'x',name:'Some Name'});
+  await new Promise(r=>setTimeout(r,30));
+  return calls;
+ };
+ assert.deepEqual(await run('person'),['bing'],'people: Bing first, library untouched when Bing hits');
+ assert.deepEqual(await run('place'),['openverse'],'places: library first');
+});

@@ -332,8 +332,9 @@ function ensureMention(it){
    const kind=await mentionKind(it.name);
    const ok=kind==='person'||kind==='place'||(kind==='unknown'&&it.name.includes(' '));
    if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
-   let data=await imageLookup(it.name);
-   if(!data)data=await bingImageLookup(it.name);
+   let data;
+   if(kind==='person'){data=await bingImageLookup(it.name);if(!data)data=await imageLookup(it.name)}
+   else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name)}
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
@@ -377,8 +378,10 @@ function openPhotoLookup(){
 async function runPhotoLookup(){
  const name=document.getElementById('photoName')?.value.trim();if(!name)return;
  modal(`<h2>${esc(name)}</h2><p class="muted">Searching for photos\u2026</p>`);
- let d=await imageLookup(name);
- if(!d)d=await bingImageLookup(name);
+ const kind=await mentionKind(name);
+ let d;
+ if(kind==='person'){d=await bingImageLookup(name);if(!d)d=await imageLookup(name)}
+ else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name)}
  const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
  if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
  modal(`<h2>${esc(name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images \u2197</a></p><button onclick="closeModal()">Close</button>`);
