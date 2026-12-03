@@ -244,12 +244,26 @@ async function bingImageLookup(name){
  try{
   const http=window.Capacitor?.Plugins?.CapacitorHttp;
   if(!http)return null;
-  const r=await http.get({url:'https://www.bing.com/images/search?q='+encodeURIComponent(name),headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'}});
-  const html=String(r?.data||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
-  const murls=[...html.matchAll(/"murl":"(https:[^"]+)"/g)].map(x=>x[1]);
-  const turls=[...html.matchAll(/"turl":"(https:[^"]+)"/g)].map(x=>x[1]);
-  const images=[];
-  for(let i=0;i<Math.min(murls.length,turls.length,8);i++)images.push({src:turls[i],full:murls[i],link:murls[i],title:name,credit:'Bing Images'});
+  const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
+  const parse=html=>{
+   const clean=String(html||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&');
+   const murls=[...clean.matchAll(/"murl":"(https:[^"]+)"/g)].map(x=>x[1]);
+   const turls=[...clean.matchAll(/"turl":"(https:[^"]+)"/g)].map(x=>x[1]);
+   const purls=[...clean.matchAll(/"purl":"(https:[^"]+)"/g)].map(x=>x[1]);
+   const images=[];const seen=new Set();
+   for(let i=0;i<Math.min(murls.length,turls.length,8);i++){
+    if(seen.has(murls[i]))continue;seen.add(murls[i]);
+    images.push({src:turls[i],full:murls[i],link:purls[i]||murls[i],title:name,credit:'Bing Images'});
+   }
+   return images;
+  };
+  let r=await http.get({url:'https://www.bing.com/images/search?q='+encodeURIComponent(name),headers});
+  let images=parse(r?.data);
+  if(images.length<3){
+   r=await http.get({url:'https://www.bing.com/images/async/search?q='+encodeURIComponent(name)+'&first=0&count=20',headers});
+   const more=parse(r?.data);
+   if(more.length>images.length)images=more;
+  }
   return images.length?{images}:null;
  }catch{return null}
 }
@@ -329,7 +343,9 @@ function openMention(){
  const key=mentionState.shownKey;if(!key)return;
  const it=mentionState.items.find(x=>x.key===key);
  const d=mentionState.resolved.get(key);if(!it||!d||d.rejected)return;
- modal(`<h2>${esc(it.name)}</h2>${d.images?.length?`<div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||it.name)}" loading="lazy"></a>`).join('')}</div>`:'<p class="muted">No photos found in the built-in image search for this name.</p>'}<p><a href="https://www.google.com/search?tbm=isch&q=${encodeURIComponent(it.name)}" target="_blank" rel="noopener">See photos on Google Images ↗</a></p><button onclick="closeModal()">Close</button>`);
+ const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(it.name);
+ if(!d.images?.length){window.open(gUrl,'_blank');return}
+ modal(`<h2>${esc(it.name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||it.name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images ↗</a></p><button onclick="closeModal()">Close</button>`);
 }
 function nextEpisode(){const id=S.current;if(!id||!S.episodes[id])return;if(!S.played[id]){S.played[id]=Date.now();S.positions[id]=0}S.queue=S.queue.filter(x=>x!==id);let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];if(!next){const eps=Object.values(S.episodes).filter(e=>e.show===S.episodes[id].show).sort((a,b)=>(a.date||0)-(b.date||0));const idx=eps.findIndex(e=>e.id===id);const cand=eps[idx+1];if(cand)next=cand.id}save();if(next)playEpisode(next,0);else{toast('No next episode available');render()}}
 function speedDialog(){cyclePlaybackSpeed()}
