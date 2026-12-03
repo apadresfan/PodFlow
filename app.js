@@ -141,7 +141,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('modal').open&&d
 function renderFullPlayer(e){const key=e?.id+'|'+e?.art;if(fullArtKey!==key){$('fullArt').innerHTML=art(e);fullArtKey=key}$('fullTitle').textContent=e?.title||'Nothing playing';$('fullShow').textContent=S.shows[e?.show]?.title||'PodFlow';$('fullOffline').textContent=S.downloads[e?.id]?'✓ Available offline':'';$('fullBack').textContent='↶ '+S.settings.back;$('fullForward').textContent=S.settings.forward+' ↷';$('fullPlay').textContent=audio.paused?'▶':'Ⅱ';$('fullPlay').setAttribute('aria-label',audio.paused?'Play':'Pause');updateSpeedLabels();$('minimalAds').setAttribute('aria-pressed',String(!!S.settings.adSkip));}
 function renderPlayer(){syncMediaState();const hp=$('homePlay');if(hp){hp.textContent=audio.paused?'▶':'Ⅱ';hp.setAttribute('aria-label',audio.paused?'Play':'Pause');updateSpeedLabels();$('homeAds').setAttribute('aria-pressed',String(!!S.settings.adSkip))}let e=S.episodes[S.current];$('now').innerHTML=art(e)+`<div style="min-width:0"><h3>${esc(e?.title||'Nothing playing')}</h3><small>${esc(S.shows[e?.show]?.title||'PodFlow')}</small></div>`;$('driveTitle').textContent=e?.title||'Nothing playing';$('back').textContent='↶ '+S.settings.back;$('forward').textContent=S.settings.forward+' ↷';$('play').textContent=audio.paused?'▶':'Ⅱ';$('drivePlay').textContent=audio.paused?'Play':'Pause';updateSpeedLabels();renderFullPlayer(e);updateTime();adStatus();updateMentionCard()}
 function updateTime(){const hs=$('homeSeek');if(hs){const d=audio.duration||S.episodes[S.current]?.length||0;hs.max=d||100;if(document.activeElement!==hs)hs.value=audio.currentTime||0;$('homeElapsed').textContent=fmt(audio.currentTime);$('homeDuration').textContent=fmt(d)}drawSmartTimeline();followTranscript();$('elapsed').textContent=fmt(audio.currentTime);$('duration').textContent=fmt(audio.duration||S.episodes[S.current]?.length);$('seek').max=Number.isFinite(audio.duration)?audio.duration:100;$('seek').value=audio.currentTime||0;$('fullSeek').max=$('seek').max;$('fullSeek').value=$('seek').value;$('fullElapsed').textContent=fmt(audio.currentTime);$('fullRemaining').textContent=fmt(audio.duration||S.episodes[S.current]?.length||0);if('mediaSession'in navigator&&Number.isFinite(audio.duration)&&audio.duration>0)try{navigator.mediaSession.setPositionState({duration:audio.duration,position:Math.min(audio.currentTime,audio.duration),playbackRate:audio.playbackRate})}catch{}}
-$('fullSeek').oninput=()=>{if(audio.src)audio.currentTime=Number($('fullSeek').value)};$('seek').oninput=()=>{if(audio.src)audio.currentTime=Number($('seek').value)};audio.addEventListener('timeupdate',()=>{recordListening();maybeSkipCommercial();maybeSkipSilence();updateTime();if(Date.now()-lastSave>3000){lastSave=Date.now();persistPosition()}let outro=S.shows[S.episodes[S.current]?.show]?.settings?.outro||0;if(outro>0&&Number.isFinite(audio.duration)&&audio.duration>outro&&audio.currentTime>=audio.duration-outro&&!audio.paused)finish()});audio.addEventListener('ratechange',updateSpeedLabels);audio.addEventListener('play',renderPlayer);audio.addEventListener('pause',()=>{persistPosition();renderPlayer()});audio.addEventListener('ended',finish);audio.addEventListener('error',()=>{if(audio.src)toast('Audio could not be loaded. Check the feed or file format.')});window.addEventListener('pagehide',persistPosition);audio.addEventListener('seeking',resetListeningClock);audio.addEventListener('pause',resetListeningClock);
+$('fullSeek').oninput=()=>{if(audio.src)audio.currentTime=Number($('fullSeek').value)};$('seek').oninput=()=>{if(audio.src)audio.currentTime=Number($('seek').value)};audio.addEventListener('timeupdate',()=>{recordListening();maybeSkipCommercial();maybeSkipSilence();updateTime();updateMentionCard();if(Date.now()-lastSave>3000){lastSave=Date.now();persistPosition()}let outro=S.shows[S.episodes[S.current]?.show]?.settings?.outro||0;if(outro>0&&Number.isFinite(audio.duration)&&audio.duration>outro&&audio.currentTime>=audio.duration-outro&&!audio.paused)finish()});audio.addEventListener('ratechange',updateSpeedLabels);audio.addEventListener('play',renderPlayer);audio.addEventListener('pause',()=>{persistPosition();renderPlayer()});audio.addEventListener('ended',finish);audio.addEventListener('error',()=>{if(audio.src)toast('Audio could not be loaded. Check the feed or file format.')});window.addEventListener('pagehide',persistPosition);audio.addEventListener('seeking',resetListeningClock);audio.addEventListener('pause',resetListeningClock);
 function finish(){let id=S.current;if(!id)return;if(!S.played[id])stats().completed++;audio.pause();S.played[id]=Date.now();S.positions[id]=0;save();if(sleepEpisode){sleepEpisode=false;toast('Sleep timer finished');render();return}let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];save();if(next)playEpisode(next,0);else render()}
 // Live mention cards: as playback passes names in the transcript, search
 // the web (Openverse) for photos and show one in the full player.
@@ -181,14 +181,17 @@ let mentionState={id:null,items:[],resolved:new Map(),pending:new Set(),shownKey
 async function prepareMentions(id){
  if(!id||mentionState.preparing&&mentionState.id===id)return;
  const token=(mentionState.token||0)+1;
- mentionState={id,items:[],resolved:new Map(),pending:new Set(),shownKey:null,token,preparing:true,done:false,lastTry:Date.now()};
- let lines=null;
- try{const rec=await storedTranscript(id);if(rec?.lines?.length)lines=rec.lines}catch{}
- if(!lines&&S.episodes[id]?.transcript&&navigator.onLine!==false){try{lines=parseTranscript(await fetchText(S.episodes[id].transcript))}catch{}}
+ const carry=mentionState.id===id?mentionState:null;
+ mentionState={id,items:carry?.items||[],resolved:carry?.resolved||new Map(),pending:carry?.pending||new Set(),shownKey:carry?.shownKey||null,token,preparing:true,done:false,lastTry:Date.now()};
+ let lines=null,complete=false;
+ try{const rec=await storedTranscript(id);if(rec?.lines?.length){lines=rec.lines;complete=!!rec.complete}}catch{}
+ if(!lines&&transcriptJob?.id===id&&transcriptJob.record?.lines?.length)lines=transcriptJob.record.lines;
+ if(!lines&&adEpisode===id&&adRecord?.lines?.length){lines=adRecord.lines;complete=!!adRecord.complete}
+ if(!lines&&S.episodes[id]?.transcript&&navigator.onLine!==false){try{lines=parseTranscript(await fetchText(S.episodes[id].transcript));complete=true}catch{}}
  if(mentionState.token!==token)return;
  mentionState.preparing=false;
  if(!lines?.length)return;
- mentionState.done=true;
+ mentionState.done=complete;
  mentionState.items=extractMentions(lines);
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v1')||'{}')}catch{imgCache={}}
@@ -219,11 +222,8 @@ function updateMentionCard(){
  const id=S.current;
  if(!id||!S.episodes[id]){card.hidden=true;return}
  if(mentionState.id!==id){prepareMentions(id);card.hidden=true;return}
- if(!mentionState.items.length){
-  card.hidden=true;
-  if(!mentionState.done&&!mentionState.preparing&&Date.now()-mentionState.lastTry>30000)prepareMentions(id);
-  return;
- }
+ if(!mentionState.done&&!mentionState.preparing&&Date.now()-mentionState.lastTry>30000)prepareMentions(id);
+ if(!mentionState.items.length){card.hidden=true;return}
  const t=audio.currentTime||0;let cur=null,upcoming=null;
  for(const it of mentionState.items){
   let latest=-1;
