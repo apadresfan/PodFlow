@@ -274,17 +274,23 @@ async function bingImageLookup(name,loose=false){
    const clean=String(html||'').replace(/&quot;/g,'"').replace(/&amp;/g,'&').replace(/\\u002f/g,'/');
    const objs=clean.match(/\{[^{}]*"murl":"[^"]+"[^{}]*\}/g)||[];
    const lastTok=name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).pop()||'';
+   const nameToks=name.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>2);
    const multi=name.trim().includes(' ');
    const images=[];const seen=new Set();
    for(const o of objs){
     const m=o.match(/"murl":"(https:[^"]+)"/)?.[1],t=o.match(/"turl":"(https:[^"]+)"/)?.[1];
     if(!m||!t||seen.has(m))continue;seen.add(m);
     const title=(o.match(/"t":"([^"]*)"/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
-    if(strict&&multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
     const pu=o.match(/"purl":"(https:[^"]+)"/)?.[1]||'';
+    if(strict){
+     if(multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
+    }else if(multi){
+     const hay=(title+' '+pu).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+     if(!nameToks.every(nt=>hay.some(w=>nearName(w,nt))))continue;
+    }
     let credit='Bing Images';try{credit=new URL(pu).hostname.replace(/^www\./,'')||credit}catch{}
     images.push({src:t,full:m,link:pu||m,title:title||name,credit});
-    if(images.length>=(strict?8:4))break;
+    if(images.length>=8)break;
    }
    return images;
   };
