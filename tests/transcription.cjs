@@ -57,7 +57,7 @@ test('speech engine and whisper-base model are bundled locally (no CDN, no tiny 
  big('models/whisper-base.en/onnx/encoder_model_quantized.onnx',20_000_000);
  big('models/whisper-base.en/onnx/decoder_model_merged_quantized.onnx',50_000_000);
  big('models/whisper-base.en/tokenizer.json',2_000_000);
- assert.ok(source.includes('transcribe-worker.js?v=15'),'app busts the worker cache');
+ assert.ok(source.includes('transcribe-worker.js?v=16'),'app busts the worker cache');
 });
 
 test('the ONNX glue is served under a .js name (Capacitor iOS has no .mjs MIME type)',()=>{
@@ -66,7 +66,8 @@ test('the ONNX glue is served under a .js name (Capacitor iOS has no .mjs MIME t
  assert.equal(hash('vendor/ort-wasm-simd-threaded.jsep.js'),hash('vendor/ort-wasm-simd-threaded.jsep.mjs'),'the .js copy is byte-identical to the .mjs original');
  for(const w of ['transcribe-worker.js','ad-worker.js']){
   const src=fs3.readFileSync(__dirname+'/../'+w,'utf8');
-  assert.ok(src.includes("mjs:'./vendor/ort-wasm-simd-threaded.jsep.js'"),w+' points the glue import at the .js copy');
-  assert.ok(src.includes("wasm:'./vendor/ort-wasm-simd-threaded.jsep.wasm'"),w+' points at the local wasm');
+  assert.ok(src.includes("mjs:vendorBase+'ort-wasm-simd-threaded.jsep.js'"),w+' points the glue import at the .js copy');
+  assert.ok(src.includes("wasm:vendorBase+'ort-wasm-simd-threaded.jsep.wasm'"),w+' points at the local wasm');
+  assert.ok(src.includes("new URL('./vendor/',self.location.href).href"),w+' anchors asset paths at the worker location (absolute URLs)');
  }
 });
