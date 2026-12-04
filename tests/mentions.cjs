@@ -451,3 +451,39 @@ test('invalidateMentions rebuilds the mention list after a transcript repair',as
  assert.ok(amber,'still anchored after the rebuild');
  assert.deepEqual(JSON.parse(JSON.stringify(amber.times)),[176,210,226],'the repaired mention joins her times');
 });
+
+test('anchoredMentions builds the episode list core: anchored, show-filtered, first-mention order',()=>{
+ const prepSlice=source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup'));
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ c.S={episodes:{ep1:{title:'MURDERED: Amber Tuccaro // Henry McCabe',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(prepSlice,c);
+ const lines=[
+  {t:100,text:'Welcome back to Crime Junkie, the show about true crime stories.'},
+  {t:176,text:'Amber Tocaro was twenty six years old when she got into that vehicle.'},
+  {t:210,text:'The last phone call of Amber Tocaro was recorded by the man driving.'},
+  {t:226,text:'Amber flew from her hometown to Edmonton with her young son.'},
+  {t:400,text:'Connie Walker covered the case for the CBC in her own series.'},
+ ];
+ const items=c.anchoredMentions(lines,'ep1');
+ const amber=items.find(i=>i.name==='Amber Tuccaro');
+ assert.ok(amber,'the garbled spelling anchors to the title name');
+ assert.deepEqual(JSON.parse(JSON.stringify(amber.times)),[176,210,226],'all her mention times merge in order');
+ assert.ok(!items.some(i=>i.key.includes('crime junkie')),'the show title itself is filtered out');
+ assert.equal(items[0].name,'Amber Tuccaro','rows sort by first mention');
+ assert.ok(items.some(i=>i.name==='Connie Walker'),'other full names are kept');
+});
+test('mentionGateOk passes people, places and multiword unknowns only',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function mentionGateOk'),source.indexOf('function updateMentionCard')),c);
+ assert.equal(c.mentionGateOk('person','Amber Tuccaro'),true);
+ assert.equal(c.mentionGateOk('place','Fort McMurray'),true);
+ assert.equal(c.mentionGateOk('unknown','Amber Tuccaro'),true);
+ assert.equal(c.mentionGateOk('unknown','Amber'),false,'a bare unknown first name is gated out');
+ assert.equal(c.mentionGateOk('other','Golden State Killer'),false);
+});
+test('Show notes renders the Mentioned section and drops the Key names line',()=>{
+ assert.ok(source.includes('id="mentionList"'),'the details page has the mention list container');
+ assert.ok(source.includes('renderMentionList(id)'),'the details page builds the list');
+ assert.ok(!source.includes('Key names:'),'the summary no longer duplicates names as a text line');
+});

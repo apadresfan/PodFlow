@@ -273,25 +273,32 @@ async function prepareMentions(id){
  mentionState.preparing=false;
  if(!lines?.length)return;
  mentionState.done=complete;
- mentionState.items=extractMentions(lines);
+ mentionState.items=anchoredMentions(lines,id);
+}
+// Extract an episode's mentions from transcript lines: the show's own title is
+// filtered out, and names are anchored to the episode title — "Missing:
+// Bethany Decker" supplies the full name when the transcript only ever says
+// "Bethany", and "Murdered: Kenia Monge" supplies the correct spelling when
+// the transcript garbles it. Shared by the live photo swap and the Show notes
+// "Mentioned in this episode" list so the two can never drift apart.
+function anchoredMentions(lines,id){
+ let items=extractMentions(lines);
  const showTitle=(S.shows[S.episodes[id]?.show]?.title||'').toLowerCase();
- if(showTitle)mentionState.items=mentionState.items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
- // Anchor names to the episode title: "Missing: Bethany Decker" supplies the
- // full name when the transcript only ever says "Bethany", and "Murdered:
- // Kenia Monge" supplies the correct spelling when the transcript garbles it.
+ if(showTitle)items=items.filter(it=>it.key!==showTitle&&!showTitle.includes(it.key));
  const titleNames=extractMentions([{t:0,text:S.episodes[id]?.title||''}]).filter(x=>x.name.includes(' '));
  for(const tn of titleNames){
   const tks=tn.key.split(' ');
-  let host=mentionState.items.find(x=>x.key===tn.key)||null;
-  const twin=mentionState.items.find(x=>x!==host&&x.name.includes(' ')&&x.key.split(' ').length===tks.length&&x.key.split(' ').every((w,k)=>nearName2(w,tks[k])));
-  const bare=mentionState.items.find(x=>x!==host&&x!==twin&&!x.name.includes(' ')&&nearName(x.key,tks[0]));
+  let host=items.find(x=>x.key===tn.key)||null;
+  const twin=items.find(x=>x!==host&&x.name.includes(' ')&&x.key.split(' ').length===tks.length&&x.key.split(' ').every((w,k)=>nearName2(w,tks[k])));
+  const bare=items.find(x=>x!==host&&x!==twin&&!x.name.includes(' ')&&nearName(x.key,tks[0]));
   if(twin||bare){
-   if(!host){host={name:tn.name,key:tn.key,times:[]};mentionState.items.push(host)}
-   for(const src of [twin,bare])if(src){host.times.push(...src.times);mentionState.items=mentionState.items.filter(x=>x!==src)}
+   if(!host){host={name:tn.name,key:tn.key,times:[]};items.push(host)}
+   for(const src of [twin,bare])if(src){host.times.push(...src.times);items=items.filter(x=>x!==src)}
    host.times=[...new Set(host.times)].sort((a,b)=>a-b);
   }
  }
- mentionState.items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
+ items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
+ return items;
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v7')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
@@ -505,15 +512,19 @@ function ensureMention(it){
  (async()=>{
   try{
    const kind=await mentionKind(it.name);
-   const ok=kind==='person'||kind==='place'||(kind==='unknown'&&it.name.includes(' '));
-   if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
-   let data;
-   if(kind==='person'||kind==='unknown'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name);if(!data)data=await newsImageLookup(it.name)}
-   else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name,false)}
+   if(!mentionGateOk(kind,it.name)){mentionState.resolved.set(it.key,{rejected:true});return}
+   const data=await lookupMentionPhotos(it.name,kind);
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
  })();
+}
+function mentionGateOk(kind,name){return kind==='person'||kind==='place'||(kind==='unknown'&&String(name).includes(' '))}
+async function lookupMentionPhotos(name,kind){
+ let d;
+ if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name);if(!d)d=await newsImageLookup(name)}
+ else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,false)}
+ return d;
 }
 function updateMentionCard(){
  const card=$('mentionCard');if(card)card.hidden=true;
@@ -579,9 +590,7 @@ async function runPhotoLookup(){
  const name=document.getElementById('photoName')?.value.trim();if(!name)return;
  modal(`<h2>${esc(name)}</h2><p class="muted">Searching for photos\u2026</p>`);
  const kind=await mentionKind(name);
- let d;
- if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name);if(!d)d=await newsImageLookup(name)}
- else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,false)}
+ const d=await lookupMentionPhotos(name,kind);
  const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
  if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
  modal(`<h2>${esc(name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images \u2197</a></p><button onclick="closeModal()">Close</button>`);
@@ -728,9 +737,47 @@ async function prepareVoiceBoost(id){
  finally{boostMeasuring=false}
 }
 function resumeDeferredScan(){if(adScanPending&&S.settings.adSkip&&S.current&&audio.paused){adScanPending=false;autoPrepareAds(S.current)}}
+let detailMentions=[];
+function mentionInitials(name){return String(name).split(/\s+/).map(w=>w[0]||'').slice(0,2).join('').toUpperCase()}
+function openDetailMention(i){
+ const r=detailMentions[i];if(!r)return;
+ const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(r.name);
+ if(!r.images.length){window.open(gUrl,'_blank');return}
+ modal(`<h2>${esc(r.name)}</h2><div class="mention-grid">${r.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||r.name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images \u2197</a></p><button onclick="closeModal()">Close</button>`);
+}
+async function renderMentionList(id){
+ const host=$('mentionList');if(!host)return;
+ host.innerHTML='<h3>Mentioned in this episode</h3><p class="muted">Loading\u2026</p>';
+ let items=null;const resolvedMap=mentionState.id===id?mentionState.resolved:null;
+ if(resolvedMap&&mentionState.items.length)items=mentionState.items;
+ else{
+  let lines=null;try{const rec=await storedTranscript(id);if(rec?.lines?.length)lines=rec.lines}catch{}
+  if(detailId!==id)return;
+  if(!lines){host.innerHTML='<h3>Mentioned in this episode</h3><p class="muted">Needs a transcript \u2014 generate one in the Transcript section below and this list will fill in.</p>';return}
+  items=anchoredMentions(lines,id);
+ }
+ const first=items.slice(0,40);
+ const kinds=await Promise.all(first.map(it=>mentionKind(it.name).catch(()=> 'other')));
+ if(detailId!==id)return;
+ const picked=first.filter((it,i)=>mentionGateOk(kinds[i],it.name));
+ const rows=[];
+ for(let b=0;b<picked.length&&rows.length<30;b+=6){
+  const batch=picked.slice(b,b+6);
+  const datas=await Promise.all(batch.map(async it=>{
+   const d=resolvedMap?.get(it.key);
+   if(d&&!d.rejected)return d;
+   try{return await lookupMentionPhotos(it.name,await mentionKind(it.name))}catch{return null}
+  }));
+  if(detailId!==id)return;
+  batch.forEach((it,i)=>{if(rows.length<30)rows.push({name:it.name,times:it.times,images:datas[i]?.images||[]})});
+ }
+ detailMentions=rows;
+ if(detailId!==id||!$('mentionList'))return;
+ host.innerHTML=rows.length?'<h3>Mentioned in this episode</h3><div class="section">'+rows.map((r,i)=>`<div class="mention-row"><button class="mention-thumb" onclick="openDetailMention(${i})" aria-label="Photos of ${esc(r.name)}"><span>${esc(mentionInitials(r.name))}</span>${r.images.length?`<img src="${esc(r.images[0].src)}" alt="" loading="lazy" onerror="this.remove()">`:''}</button><div class="mention-meta"><button class="mention-name" onclick="openDetailMention(${i})">${esc(r.name)}</button><span class="muted"><button class="mention-seek" onclick="jump(${r.times[0]})">\u25b6 ${fmt(r.times[0])}</button> \u00b7 mentioned ${r.times.length}\u00d7</span></div></div>`).join('')+'</div>':'<h3>Mentioned in this episode</h3><p class="muted">No people or places were mentioned by name.</p>';
+}
 let detailId=null;function jump(t){if(detailId&&detailId!==S.current)playEpisode(detailId,t);else if(audio.src)audio.currentTime=t}
-async function openDetails(id=S.current){let e=S.episodes[id];if(!e){toast('Choose an episode first');return}detailId=id;modal(`<h2>${esc(e.title)}</h2><p id="boostLine" class="muted"></p><div id="aiSummary"></div><div class="section">${sanitizedHTML(e.notes)||'<p class="muted">No show notes.</p>'}</div><h3>Chapters</h3><div id="chapters" class="section">${e.chapters?'Loading…':'No creator-provided JSON chapters.'}</div><h3>Transcript</h3><button onclick="openTranscript('${id}')">Open / Generate transcript</button><input placeholder="Search transcript" style="width:100%;margin:10px 0" oninput="document.querySelectorAll('#transcript > *').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(this.value.toLowerCase()))"><div id="transcript" class="transcript">${e.transcript?'Loading…':'No creator-provided transcript.'}</div>`);if(e.chapters)try{let j=JSON.parse(await fetchText(e.chapters));if(detailId===id&&$('chapters'))$('chapters').innerHTML=(j.chapters||[]).map(c=>`<button class="chapter" onclick="jump(${Number(c.startTime)||0})">${fmt(c.startTime)} • ${esc(c.title||'Chapter')}</button>`).join('')}catch{if($('chapters'))$('chapters').textContent='Chapters unavailable (network or CORS).'}storedBoost(id,false).then(b=>{const el=$('boostLine');if(el&&b&&voiceBoostOn())el.textContent='Voice Boost '+(b.db>0?'+':'')+Number(b.db).toFixed(1)+' dB for this recording (speech '+Number(b.speechDb).toFixed(1)+' dB, peak '+Number(b.peakDb).toFixed(1)+' dB)'});
-(async()=>{try{const rec=await storedTranscript(id);if(detailId!==id||!rec?.lines?.length)return;let ins=rec.aiInsights;if(!ins||ins.key!==(rec.audioKey||'')){ins=buildEpisodeInsights(rec,id===S.current?adRanges:[]);if(ins){rec.aiInsights=ins;try{await putBlob(transcriptKey(id),rec)}catch{}}}if(!ins||detailId!==id)return;const sum=$('aiSummary');if(sum)sum.innerHTML='<h3>✦ Episode summary</h3><div class="section">'+ins.bullets.map(b=>'<p>• '+esc(b)+'</p>').join('')+(ins.names?.length?'<p class="muted">Key names: '+ins.names.map(esc).join(', ')+'</p>':'')+'</div>';if(!e.chapters){const ch=$('chapters');if(ch)ch.innerHTML=ins.chapters.map(c=>'<button class="chapter" onclick="jump('+c.t+')">'+fmt(c.t)+' • '+esc(c.title)+'</button>').join('')+'<p class="muted">Auto-generated from the transcript.</p>'}}catch{}})();if(e.transcript)try{let t=await fetchText(e.transcript);if(detailId!==id||!$('transcript'))return;let lines;try{let j=JSON.parse(t);lines=(j.segments||[]).map(x=>({t:Number(x.startTime??x.start)||0,text:x.body||x.text||''}))}catch{lines=t.replace(/\r/g,'').split(/\n\s*\n/).filter(Boolean).map(x=>{let m=x.match(/((?:\d+:)?\d+:\d+)[.,]\d+\s*-->/);return {t:m?seconds(m[1]):null,text:m?x.split('\n').filter(l=>!l.includes('-->')&&!/^\d+$/.test(l)).join(' '):x}})}$('transcript').innerHTML=lines.map(l=>l.t===null?`<p>${esc(l.text)}</p>`:`<button onclick="jump(${l.t})">${fmt(l.t)} • ${esc(l.text)}</button>`).join('')}catch{if($('transcript'))$('transcript').textContent='Transcript unavailable (network or CORS).'}}
+async function openDetails(id=S.current){let e=S.episodes[id];if(!e){toast('Choose an episode first');return}detailId=id;modal(`<h2>${esc(e.title)}</h2><p id="boostLine" class="muted"></p><div id="aiSummary"></div><div id="mentionList"></div><div class="section">${sanitizedHTML(e.notes)||'<p class="muted">No show notes.</p>'}</div><h3>Chapters</h3><div id="chapters" class="section">${e.chapters?'Loading…':'No creator-provided JSON chapters.'}</div><h3>Transcript</h3><button onclick="openTranscript('${id}')">Open / Generate transcript</button><input placeholder="Search transcript" style="width:100%;margin:10px 0" oninput="document.querySelectorAll('#transcript > *').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(this.value.toLowerCase()))"><div id="transcript" class="transcript">${e.transcript?'Loading…':'No creator-provided transcript.'}</div>`);if(e.chapters)try{let j=JSON.parse(await fetchText(e.chapters));if(detailId===id&&$('chapters'))$('chapters').innerHTML=(j.chapters||[]).map(c=>`<button class="chapter" onclick="jump(${Number(c.startTime)||0})">${fmt(c.startTime)} • ${esc(c.title||'Chapter')}</button>`).join('')}catch{if($('chapters'))$('chapters').textContent='Chapters unavailable (network or CORS).'}renderMentionList(id);storedBoost(id,false).then(b=>{const el=$('boostLine');if(el&&b&&voiceBoostOn())el.textContent='Voice Boost '+(b.db>0?'+':'')+Number(b.db).toFixed(1)+' dB for this recording (speech '+Number(b.speechDb).toFixed(1)+' dB, peak '+Number(b.peakDb).toFixed(1)+' dB)'});
+(async()=>{try{const rec=await storedTranscript(id);if(detailId!==id||!rec?.lines?.length)return;let ins=rec.aiInsights;if(!ins||ins.key!==(rec.audioKey||'')){ins=buildEpisodeInsights(rec,id===S.current?adRanges:[]);if(ins){rec.aiInsights=ins;try{await putBlob(transcriptKey(id),rec)}catch{}}}if(!ins||detailId!==id)return;const sum=$('aiSummary');if(sum)sum.innerHTML='<h3>✦ Episode summary</h3><div class="section">'+ins.bullets.map(b=>'<p>• '+esc(b)+'</p>').join('')+'</div>';if(!e.chapters){const ch=$('chapters');if(ch)ch.innerHTML=ins.chapters.map(c=>'<button class="chapter" onclick="jump('+c.t+')">'+fmt(c.t)+' • '+esc(c.title)+'</button>').join('')+'<p class="muted">Auto-generated from the transcript.</p>'}}catch{}})();if(e.transcript)try{let t=await fetchText(e.transcript);if(detailId!==id||!$('transcript'))return;let lines;try{let j=JSON.parse(t);lines=(j.segments||[]).map(x=>({t:Number(x.startTime??x.start)||0,text:x.body||x.text||''}))}catch{lines=t.replace(/\r/g,'').split(/\n\s*\n/).filter(Boolean).map(x=>{let m=x.match(/((?:\d+:)?\d+:\d+)[.,]\d+\s*-->/);return {t:m?seconds(m[1]):null,text:m?x.split('\n').filter(l=>!l.includes('-->')&&!/^\d+$/.test(l)).join(' '):x}})}$('transcript').innerHTML=lines.map(l=>l.t===null?`<p>${esc(l.text)}</p>`:`<button onclick="jump(${l.t})">${fmt(l.t)} • ${esc(l.text)}</button>`).join('')}catch{if($('transcript'))$('transcript').textContent='Transcript unavailable (network or CORS).'}}
 let dbPromise;function db(){if(dbPromise)return dbPromise;dbPromise=new Promise((resolve,reject)=>{let r=indexedDB.open('podflow-audio',1);r.onupgradeneeded=()=>r.result.createObjectStore('audio');r.onsuccess=()=>{let conn=r.result;conn.onversionchange=()=>{try{conn.close()}catch{};dbPromise=null};conn.onclose=()=>{dbPromise=null};resolve(conn)};r.onerror=()=>{dbPromise=null;reject(r.error)}});return dbPromise}
 async function dbOp(mode,fn){for(let attempt=0;;attempt++){let d=await db();try{return await new Promise((resolve,reject)=>{let tx=d.transaction('audio',mode),r=fn(tx.objectStore('audio'));tx.oncomplete=()=>resolve(r.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})}catch(e){let closed=e?.name==='InvalidStateError'||/closing|closed/i.test(e?.message||'');if(!closed||attempt>=1)throw e;dbPromise=null}}}const getBlob=id=>dbOp('readonly',s=>s.get(id));const putBlob=(id,b)=>dbOp('readwrite',s=>s.put(b,id));const delBlob=id=>dbOp('readwrite',s=>s.delete(id));let downloading=new Set(),downloadProgress={};
 const downloadJobs=new Map(),downloadErrors=new Map();
