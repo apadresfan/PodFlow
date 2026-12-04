@@ -123,7 +123,7 @@ test('bingImageLookup drops results whose titles lack the surname',async()=>{
  assert.equal(out.images[0].credit,'news','Bing credit is the source site domain');
 });
 
-test('ensureMention search order: Bing first for people, loose retry for unknown full names',async()=>{
+test('ensureMention search order: Bing first for people and unknown full names, library first for places',async()=>{
  const slice=source.slice(source.indexOf('function ensureMention(it){'),source.indexOf('function updateMentionCard(){'));
  assert.ok(slice.includes('ensureMention'),'ensureMention slice present');
  const run=async(kind,{name='Some Name',ov={images:[{src:'ov'}]},bing={images:[{src:'bing'}]}}={})=>{
@@ -140,7 +140,8 @@ test('ensureMention search order: Bing first for people, loose retry for unknown
  };
  assert.deepEqual(await run('person'),['bing:true'],'people: Bing first with loose retry armed');
  assert.deepEqual(await run('place'),['openverse'],'places: library first');
- assert.deepEqual(await run('unknown',{ov:null}),['openverse','bing:true'],'unknown full names (Kenya Monhe) get the loose retry too');
+ assert.deepEqual(await run('unknown'),['bing:true'],'unknown full names (Emile Decker): Bing first with the loose filter');
+ assert.deepEqual(await run('unknown',{bing:null}),['bing:true','openverse'],'unknown full names fall back to the library when Bing has nothing');
  assert.deepEqual(await run('unknown',{name:'Blorp'}),[],'unknown single words are rejected before any search');
 });
 test('bingImageLookup loose retry rescues a garbled surname, strict stays empty',async()=>{
@@ -215,4 +216,54 @@ test('prepareMentions anchors bare first names and garbled spellings to the epis
  assert.ok(kItems.some(i=>i.name==='Kenia Monge'),'garbled Kenya Monhe folds into the title spelling Kenia Monge');
  assert.deepEqual(JSON.parse(JSON.stringify(kItems.find(i=>i.name==='Kenia Monge').times)),[41,96]);
  assert.ok(!kItems.some(i=>i.name==='Kenya Monhe'),'no garbled item remains');
+});
+
+test('surname matching is exact-word: Deckers the painter no longer counts as Decker',async()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ c.localStorage={getItem:()=>null,setItem:()=>{}};c.imgCache={};
+ c.fetch=async()=>({json:async()=>({results:[
+  {title:'File:Emile Deckers.jpg',creator:'Will Paisible',url:'https://upload.wikimedia.org/wikipedia/commons/7/75/Emile_Deckers.jpg',thumbnail:'https://t.example/deckers.jpg',foreign_landing_url:'https://commons.wikimedia.org/wiki/File:Emile_Deckers.jpg'},
+  {title:'Emile Decker in court, 2011',creator:'Staff Photo',url:'https://news.example/emile-decker.jpg',thumbnail:'https://t.example/emile.jpg',foreign_landing_url:'https://news.example/story'},
+ ]})});
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('async function bingImageLookup')),c);
+ const out=await c.imageLookup('Emile Decker');
+ assert.ok(out&&out.images.length===1,'only the exact-surname photo survives');
+ assert.equal(out.images[0].credit,'Staff Photo');
+ // Bing strict pass applies the same rule
+ const b=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),b);
+ const obj=(murl,t)=>`{"murl":"${murl}","turl":"${murl}?thumb=1","t":"${t}","purl":"https://news.example/story"}`;
+ const html=obj('https://img.example/painter.jpg','Emile Deckers portrait')+obj('https://img.example/husband.jpg','Emile Decker appears in court');
+ b.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};
+ vm.runInContext(source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE')),b);
+ const bout=await b.bingImageLookup('Emile Decker',false);
+ assert.ok(bout&&bout.images.length===1,'Bing strict pass drops Deckers too');
+ assert.equal(bout.images[0].full,'https://img.example/husband.jpg');
+});
+
+test('unclassified full names ask Bing before the photo library',async()=>{
+ const c=vm.createContext({});
+ c.mentionState={resolved:new Map(),pending:new Set()};
+ c.mentionKind=async()=>'unknown';
+ const order=[];
+ c.bingImageLookup=async()=>{order.push('bing');return{images:[{src:'b.jpg',credit:'news.example'}]}};
+ c.imageLookup=async()=>{order.push('library');return{images:[{src:'l.jpg',credit:'Lib'}]}};
+ vm.runInContext(source.slice(source.indexOf('function ensureMention'),source.indexOf('function updateMentionCard')),c);
+ c.ensureMention({name:'Emile Decker',key:'emile decker',times:[0]});
+ await new Promise(r=>setTimeout(r,20));
+ assert.deepEqual(order,['bing'],'Bing is tried first for an unclassified full name');
+ assert.equal(c.mentionState.resolved.get('emile decker').images[0].src,'b.jpg');
+});
+
+test('a mention photo that fails to load is dropped and the next photo is tried',()=>{
+ const c=vm.createContext({});
+ c.mentionState={resolved:new Map([['emile decker',{images:[{src:'bad.jpg',credit:'X'},{src:'good.jpg',credit:'Y'}]}]]),pending:new Set()};
+ c.S={episodes:{},current:null};c.renderFullPlayer=()=>{};c.updateMentionCard=()=>{};c.esc=s=>s;
+ vm.runInContext(source.slice(source.indexOf('let mentionArt=null;'),source.indexOf('function dismissMention')),c);
+ c.setMentionArt({id:'ep1',stamp:'emile decker:120',src:'bad.jpg',name:'Emile Decker',credit:'X'});
+ c.mentionImgError();
+ const d=c.mentionState.resolved.get('emile decker');
+ assert.equal(d.images.length,1,'the broken photo is removed from the set');
+ assert.equal(d.images[0].src,'good.jpg','the next photo becomes the candidate');
 });

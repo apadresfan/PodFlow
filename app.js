@@ -261,7 +261,7 @@ async function prepareMentions(id){
  }
  mentionState.items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v4')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v5')||'{}')}catch{imgCache={}}
 async function imageLookup(name){
  const key=name.toLowerCase();
  if(key in imgCache)return imgCache[key];
@@ -272,13 +272,13 @@ async function imageLookup(name){
   const tokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
   const usable=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()}));
   const lastToken=tokens[tokens.length-1];
-  const scored=usable.map(x=>{const lt=x.title.toLowerCase();return{x,all:tokens.every(w=>lt.includes(w)),last:lastToken?lt.includes(lastToken):true}}).filter(y=>y.last);
+  const scored=usable.map(x=>{const tt=x.title.toLowerCase().split(/[^a-z0-9]+/);return{x,all:tokens.every(w=>tt.includes(w)),last:lastToken?tt.includes(lastToken):true}}).filter(y=>y.last);
   scored.sort((a,b)=>(b.all?1:0)-(a.all?1:0));
   const images=scored.map(y=>y.x).slice(0,8);
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v4',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v5',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name,loose=false){
@@ -299,7 +299,7 @@ async function bingImageLookup(name,loose=false){
     const title=(o.match(/"t":"([^"]*)"/)?.[1]||'').replace(/<[^>]+>/g,'').trim();
     const pu=o.match(/"purl":"(https:[^"]+)"/)?.[1]||'';
     if(strict){
-     if(multi&&title&&lastTok&&!title.toLowerCase().includes(lastTok))continue;
+     if(multi&&title&&lastTok&&!title.toLowerCase().split(/[^a-z0-9]+/).includes(lastTok))continue;
     }else if(multi){
      const hay=(title+' '+pu).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
      if(!nameToks.every(nt=>hay.some(w=>nearName(w,nt))))continue;
@@ -361,8 +361,8 @@ function ensureMention(it){
    const ok=kind==='person'||kind==='place'||(kind==='unknown'&&it.name.includes(' '));
    if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
    let data;
-   if(kind==='person'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name)}
-   else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name,kind==='unknown')}
+   if(kind==='person'||kind==='unknown'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name)}
+   else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name,false)}
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
@@ -392,7 +392,15 @@ function updateMentionCard(){
  setMentionArt({id,stamp:cur.it.key+':'+cur.latest,src:im.src,name:cur.it.name,credit:im.credit||'Openverse'});
 }
 let mentionArt=null;
-function mentionArtHTML(){const a=mentionArt;return `<img class="art" src="${esc(a.src)}" alt=""><div class="mention-art-cap"><b>${esc(a.name)}</b><span>Photo: ${esc(a.credit||'Openverse')}</span></div>`}
+function mentionArtHTML(){const a=mentionArt;return `<img class="art" src="${esc(a.src)}" alt="" onerror="mentionImgError()"><div class="mention-art-cap"><b>${esc(a.name)}</b><span>Photo: ${esc(a.credit||'Openverse')}</span></div>`}
+function mentionImgError(){
+ if(!mentionArt)return;
+ const key=mentionArt.stamp.slice(0,mentionArt.stamp.lastIndexOf(':'));
+ const d=mentionState.resolved.get(key);
+ if(d?.images)d.images=d.images.filter(im=>im.src!==mentionArt.src);
+ setMentionArt(null);
+ updateMentionCard();
+}
 function setMentionArt(a){
  const changed=(a?.stamp||null)!==(mentionArt?.stamp||null)||(a?.id||null)!==(mentionArt?.id||null);
  mentionArt=a;
@@ -425,8 +433,8 @@ async function runPhotoLookup(){
  modal(`<h2>${esc(name)}</h2><p class="muted">Searching for photos\u2026</p>`);
  const kind=await mentionKind(name);
  let d;
- if(kind==='person'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name)}
- else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,kind==='unknown')}
+ if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name)}
+ else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,false)}
  const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
  if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
  modal(`<h2>${esc(name)}</h2><div class="mention-grid">${d.images.map(im=>`<a href="${esc(im.link||im.full)}" target="_blank" rel="noopener"><img src="${esc(im.src)}" alt="${esc(im.title||name)}" loading="lazy"></a>`).join('')}</div><p><a href="${gUrl}" target="_blank" rel="noopener">See photos on Google Images \u2197</a></p><button onclick="closeModal()">Close</button>`);
