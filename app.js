@@ -261,7 +261,19 @@ async function prepareMentions(id){
  }
  mentionState.items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v5')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v6')||'{}')}catch{imgCache={}}
+const MUGSHOT_RE=/mug\s?shot|booking photo/;
+function mugshotHit(im){return MUGSHOT_RE.test(((im.title||'')+' '+(im.link||'')+' '+(im.full||'')).toLowerCase())}
+function otherNameIn(title,name){
+ const mine=name.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+ const runs=String(title||'').match(/[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/g)||[];
+ return runs.some(run=>{const rt=run.toLowerCase().split(/\s+/);return !rt.some(w=>mine.some(m=>nearName(w,m)))});
+}
+function rankMentionImages(images,name){
+ const kept=images.filter(im=>!mugshotHit(im));
+ kept.sort((a,b)=>(otherNameIn(a.title,name)?1:0)-(otherNameIn(b.title,name)?1:0));
+ return kept;
+}
 async function imageLookup(name){
  const key=name.toLowerCase();
  if(key in imgCache)return imgCache[key];
@@ -270,15 +282,15 @@ async function imageLookup(name){
   const u='https://api.openverse.org/v1/images/?page_size=8&license_type=all&q='+encodeURIComponent(name);
   const r=await fetch(u);const j=await r.json();
   const tokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
-  const usable=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()}));
+  const usable=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()})).filter(im=>!mugshotHit(im));
   const lastToken=tokens[tokens.length-1];
   const scored=usable.map(x=>{const tt=x.title.toLowerCase().split(/[^a-z0-9]+/);return{x,all:tokens.every(w=>tt.includes(w)),last:lastToken?tt.includes(lastToken):true}}).filter(y=>y.last);
-  scored.sort((a,b)=>(b.all?1:0)-(a.all?1:0));
+  scored.sort((a,b)=>((otherNameIn(a.x.title,name)?1:0)-(otherNameIn(b.x.title,name)?1:0))||((b.all?1:0)-(a.all?1:0)));
   const images=scored.map(y=>y.x).slice(0,8);
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v5',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v6',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name,loose=false){
@@ -304,6 +316,7 @@ async function bingImageLookup(name,loose=false){
      const hay=(title+' '+pu).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
      if(!nameToks.every(nt=>hay.some(w=>nearName(w,nt))))continue;
     }
+    if(MUGSHOT_RE.test((title+' '+pu+' '+m).toLowerCase()))continue;
     let credit='Bing Images';try{credit=new URL(pu).hostname.replace(/^www\./,'')||credit}catch{}
     images.push({src:t,full:m,link:pu||m,title:title||name,credit});
     if(images.length>=8)break;
@@ -321,7 +334,8 @@ async function bingImageLookup(name,loose=false){
   if(!images.length&&loose){
    for(const h of htmls){const got=parse(h,false);if(got.length>images.length)images=got}
   }
-  return images.length?{images}:null;
+  if(images.length){const ranked=rankMentionImages(images,name);if(ranked.length)return{images:ranked}}
+  return null;
  }catch{return null}
 }
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;

@@ -115,6 +115,7 @@ test('bingImageLookup drops results whose titles lack the surname',async()=>{
  const html='x {"murl":"https://img/her.jpg","turl":"https://th/her.jpg","purl":"https://news/1","t":"Kenia Monge vigil held in Denver"} y {"murl":"https://img/kenya.jpg","turl":"https://th/kenya.jpg","purl":"https://travel/2","t":"Kenya safari tours and landscapes"} z';
  ctx3.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};
  ctx3.URL=URL;
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),ctx3);
  vm.runInContext(slice,ctx3);
  const out=await ctx3.bingImageLookup('Kenia Monge');
  assert.ok(out&&out.images.length===1);
@@ -147,7 +148,7 @@ test('ensureMention search order: Bing first for people and unknown full names, 
 test('bingImageLookup loose retry rescues a garbled surname, strict stays empty',async()=>{
  const slice=source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE='));
  const html='m {"murl":"https://img/money.jpg","turl":"https://th/money.jpg","purl":"https://fx/0","t":"Kenya shilling banknotes and coins"} x {"murl":"https://img/her.jpg","turl":"https://th/her.jpg","purl":"https://news/1","t":"Kenia Monge vigil held in Denver"} y {"murl":"https://img/her2.jpg","turl":"https://th/her2.jpg","purl":"https://news/2","t":"Family of Kenia Monge speaks out"} z';
- const mk=()=>{const c=vm.createContext({});c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};c.URL=URL;vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);vm.runInContext(slice,c);return c};
+ const mk=()=>{const c=vm.createContext({});c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};c.URL=URL;vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);vm.runInContext(slice,c);return c};
  const strictOut=await mk().bingImageLookup('Kenya Monhe');
  assert.equal(strictOut,null,'no caption contains "Monhe", so strict finds nothing');
  const looseOut=await mk().bingImageLookup('Kenya Monhe',true);
@@ -226,6 +227,7 @@ test('surname matching is exact-word: Deckers the painter no longer counts as De
   {title:'File:Emile Deckers.jpg',creator:'Will Paisible',url:'https://upload.wikimedia.org/wikipedia/commons/7/75/Emile_Deckers.jpg',thumbnail:'https://t.example/deckers.jpg',foreign_landing_url:'https://commons.wikimedia.org/wiki/File:Emile_Deckers.jpg'},
   {title:'Emile Decker in court, 2011',creator:'Staff Photo',url:'https://news.example/emile-decker.jpg',thumbnail:'https://t.example/emile.jpg',foreign_landing_url:'https://news.example/story'},
  ]})});
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
  vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('async function bingImageLookup')),c);
  const out=await c.imageLookup('Emile Decker');
  assert.ok(out&&out.images.length===1,'only the exact-surname photo survives');
@@ -236,6 +238,7 @@ test('surname matching is exact-word: Deckers the painter no longer counts as De
  const obj=(murl,t)=>`{"murl":"${murl}","turl":"${murl}?thumb=1","t":"${t}","purl":"https://news.example/story"}`;
  const html=obj('https://img.example/painter.jpg','Emile Deckers portrait')+obj('https://img.example/husband.jpg','Emile Decker appears in court');
  b.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:html})}}}};
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),b);
  vm.runInContext(source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE')),b);
  const bout=await b.bingImageLookup('Emile Decker',false);
  assert.ok(bout&&bout.images.length===1,'Bing strict pass drops Deckers too');
@@ -266,4 +269,35 @@ test('a mention photo that fails to load is dropped and the next photo is tried'
  const d=c.mentionState.resolved.get('emile decker');
  assert.equal(d.images.length,1,'the broken photo is removed from the set');
  assert.equal(d.images[0].src,'good.jpg','the next photo becomes the candidate');
+});
+
+test('mug shots are dropped and solo-name photos rank first (Bethany Decker set)',async()=>{
+ const c=vm.createContext({});
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:''})}}}};c.URL=URL;
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ const obj=(murl,t,pu)=>`{"murl":"${murl}","turl":"${murl}?th=1","t":"${t}","purl":"${pu}"}`;
+ const html=[
+  obj('https://img.example/group.jpg','Ronald Roldan charged; Bethany Decker remembered at vigil','https://news.example/1'),
+  obj('https://img.example/her.jpg','Bethany Decker','https://news.example/2'),
+  obj('https://img.example/mug.jpg','Ronald Roldan mugshot in Bethany Decker case','https://news.example/3'),
+ ].join(' ');
+ c.window.Capacitor.Plugins.CapacitorHttp.get=async()=>({data:html});
+ vm.runInContext(source.slice(source.indexOf('async function bingImageLookup'),source.indexOf('const PERSON_RE')),c);
+ const out=await c.bingImageLookup('Bethany Decker',true);
+ assert.ok(out,'a photo set is returned');
+ assert.ok(!out.images.some(i=>i.full.includes('mug.jpg')),'the mug shot is dropped');
+ assert.equal(out.images[0].full,'https://img.example/her.jpg','her solo photo ranks first');
+ assert.equal(out.images[out.images.length-1].full,'https://img.example/group.jpg','the photo naming someone else ranks last');
+ // Openverse path drops mug shots too
+ const o=vm.createContext({});
+ o.localStorage={getItem:()=>null,setItem:()=>{}};o.imgCache={};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),o);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function bingImageLookup')),o);
+ o.fetch=async()=>({json:async()=>({results:[
+  {title:'Bethany Decker mugshot released',creator:'Wire',url:'https://img.example/mug2.jpg',thumbnail:'https://img.example/mug2.jpg',foreign_landing_url:'https://news.example/9'},
+  {title:'Bethany Decker smiling outdoors',creator:'Family Photo',url:'https://img.example/her2.jpg',thumbnail:'https://img.example/her2.jpg',foreign_landing_url:'https://news.example/10'},
+ ]})});
+ const oout=await o.imageLookup('Bethany Decker');
+ assert.ok(oout&&oout.images.length===1&&oout.images[0].full==='https://img.example/her2.jpg','library path drops the mug shot too');
 });
