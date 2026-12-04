@@ -107,7 +107,16 @@ function currentSpeed(){return Number(audio.src?audio.playbackRate:S.settings.sp
 function updateSpeedLabels(){const v=currentSpeed();for(const id of ['rate','homeRate','minimalRate','speedValue','txRate']){const el=$(id);if(el){el.textContent=speedLabel(v);if(el.tagName==='BUTTON')el.setAttribute('aria-label','Playback speed '+speedLabel(v)+'. Tap to cycle or hold for choices')}}}
 function applyRate(v){audio.preservesPitch=true;audio.webkitPreservesPitch=true;audio.playbackRate=Math.max(.5,Math.min(3,Number(v)||1));updateSpeedLabels()}
 function nextPlaybackSpeed(v){const steps=[.75,1,1.25,1.5,1.75,2,2.5,3];return steps.find(x=>x>v+.001)??steps[0]}
-function cyclePlaybackSpeed(){const v=nextPlaybackSpeed(currentSpeed());if(!audio.src){S.settings.speed=v;save()}applyRate(v);if($('modal').open&&$('modal').dataset.kind!=='transcript')closeModal()}
+// Speed learning: a speed chosen while an episode is loaded becomes that
+// show's remembered speed, so its next episodes start there automatically.
+// (The same value stays editable — or clearable back to global — in the
+// show's own settings.) Returns the show title when it learned, else null.
+function learnShowSpeed(v){
+ const e=S.episodes[S.current],sh=e&&S.shows[e.show];
+ if(!e||!sh||!audio.src)return null;
+ (sh.settings??={}).speed=v;save();return sh.title;
+}
+function cyclePlaybackSpeed(){const v=nextPlaybackSpeed(currentSpeed());if(!audio.src){S.settings.speed=v;save()}applyRate(v);const lt=learnShowSpeed(v);if(lt)toast('Speed saved for '+lt);if($('modal').open&&$('modal').dataset.kind!=='transcript')closeModal()}
 let preparedPlayback=null;
 async function playAfterAnalysis(id){
  const request={id};
@@ -607,7 +616,7 @@ function openMention(){
 function nextEpisode(){const id=S.current;if(!id||!S.episodes[id])return;if(!S.played[id]){S.played[id]=Date.now();S.positions[id]=0}S.queue=S.queue.filter(x=>x!==id);let next=navigator.onLine===false?S.queue.find(x=>S.downloads[x]):S.queue[0];if(!next){const eps=Object.values(S.episodes).filter(e=>e.show===S.episodes[id].show).sort((a,b)=>(a.date||0)-(b.date||0));const idx=eps.findIndex(e=>e.id===id);const cand=eps[idx+1];if(cand)next=cand.id}save();if(next)playEpisode(next,0);else{toast('No next episode available');render()}}
 function speedDialog(){cyclePlaybackSpeed()}
 function showSpeedMenu(){const v=currentSpeed();const options=[.5,.75,1,1.1,1.25,1.4,1.5,1.75,2,2.25,2.5,2.75,3];if(!options.some(x=>Math.abs(x-v)<.001))options.push(v);options.sort((a,b)=>a-b);modal('<h2>Playback speed</h2><p class="muted">Choose a speed to continue listening.</p><div class="speed-list">'+options.map(x=>'<button class="'+(Math.abs(x-v)<.001?'speed-selected':'')+'" aria-pressed="'+(Math.abs(x-v)<.001)+'" onclick="selectPlaybackSpeed('+x+')"><span>'+speedLabel(x)+'</span><span aria-hidden="true">'+(Math.abs(x-v)<.001?'✓':'')+'</span></button>').join('')+'</div>')}
-function selectPlaybackSpeed(v){if(!audio.src){S.settings.speed=v;save()}applyRate(v);closeModal()}
+function selectPlaybackSpeed(v){if(!audio.src){S.settings.speed=v;save()}applyRate(v);const lt=learnShowSpeed(v);if(lt)toast('Speed saved for '+lt);closeModal()}
 let speedPress=null,speedSuppressUntil=0;
 function clearSpeedPress(){if(speedPress){clearTimeout(speedPress.timer);speedPress=null}}
 document.addEventListener('pointerdown',e=>{const b=e.target.closest?.('[data-speed-control]');if(!b||e.button!==0||!e.isPrimary)return;clearSpeedPress();const p={id:e.pointerId,x:e.clientX,y:e.clientY,button:b,timer:null};speedPress=p;p.timer=setTimeout(()=>{if(speedPress!==p||!b.isConnected)return;speedSuppressUntil=Date.now()+2000;showSpeedMenu()},500)},true);

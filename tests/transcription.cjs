@@ -266,3 +266,20 @@ test('clip UI wiring: transcript lines route taps and the tools offer clip mode'
  assert.ok(source.includes('onclick="transcriptLineTap('),'line taps route through the clip-aware dispatcher');
  assert.ok(source.includes('function shareClip('),'the clip share path exists');
 });
+
+test('learnShowSpeed remembers a speed chosen during playback for that show only',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function learnShowSpeed'),source.indexOf('function cyclePlaybackSpeed')),c);
+ c.audio={src:'episode.mp3'};
+ c.S={current:'ep1',episodes:{ep1:{show:'sh1'},epL:{show:'local'}},shows:{sh1:{title:'Crime Junkie',settings:{intro:20}}}};
+ c.save=()=>{};
+ assert.equal(c.learnShowSpeed(1.5),'Crime Junkie','it reports the show it learned for');
+ assert.equal(c.S.shows.sh1.settings.speed,1.5,'the speed is stored on the show');
+ assert.equal(c.S.shows.sh1.settings.intro,20,'other show settings are untouched');
+ c.S.current='epL';
+ assert.equal(c.learnShowSpeed(2),null,'local audio has no show to learn for');
+ c.audio={src:''};
+ c.S.current='ep1';
+ assert.equal(c.learnShowSpeed(2),null,'nothing loaded: no learning (that path sets the global default)');
+ assert.ok(source.includes('const lt=learnShowSpeed(v);if(lt)toast('),'both speed controls route through the learner');
+});
