@@ -82,3 +82,14 @@ test('knownNames does not learn names across sentence boundaries',()=>{
  assert.ok(!keys.includes('decker she'),'no cross-sentence dictionary entry');
  assert.ok(!keys.some(k=>k.endsWith(' she')),'no entry glued to the next sentence');
 });
+
+test('automatic transcription defers to playback and resumes on pause',()=>{
+ const gt=source.slice(source.indexOf('async function generateTranscript'),source.indexOf('let detailId'));
+ assert.ok(gt.includes("if(automatic&&S.current===id&&audio.src&&!audio.paused){adScanPending=true;"),'automatic start defers while the episode plays');
+ assert.ok(gt.indexOf('adScanPending=true')<gt.indexOf('const job={'),'the deferral happens before any job state or decoding');
+ assert.ok(gt.includes("while(!job.cancelled&&S.current===id&&audio.src&&!audio.paused)"),'the chunk loop holds while the episode plays');
+ assert.ok(gt.includes('setTimeout(r,2000)'),'the hold re-checks every 2 seconds');
+ assert.ok(source.includes("audio.addEventListener('pause',resumeDeferredScan)"),'a pause resumes the deferred scan');
+ assert.ok(source.includes("audio.addEventListener('ended',resumeDeferredScan)"),'episode end resumes the deferred scan');
+ assert.ok(source.includes('function resumeDeferredScan()'),'the resume helper exists');
+});
