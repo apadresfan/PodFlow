@@ -39,3 +39,23 @@ test('transcription slices overlap by 3s and lines in the overlap tail are left 
  assert.ok(source.includes('repairTranscriptText(l.text,nameDict)'),'generated lines are name-repaired before storing');
  assert.ok(source.includes('const dict=knownNames(id);if(dict.length)rec.lines=rec.lines.map'),'stored transcripts are name-repaired when read back');
 });
+
+test('speech engine and whisper-base model are bundled locally (no CDN, no tiny model)',()=>{
+ const fs2=require('node:fs');
+ const worker=fs2.readFileSync(__dirname+'/../transcribe-worker.js','utf8');
+ assert.ok(worker.includes("import('./vendor/transformers.js')"),'worker imports the local engine');
+ assert.ok(worker.includes("'whisper-base.en'"),'worker uses whisper-base.en');
+ assert.ok(worker.includes('allowRemoteModels=false'),'remote models are off');
+ assert.ok(!worker.includes('cdn.jsdelivr.net')&&!worker.includes('whisper-tiny'),'no CDN import and no tiny model remain');
+ const adw=fs2.readFileSync(__dirname+'/../ad-worker.js','utf8');
+ assert.ok(adw.includes("import('./vendor/transformers.js')"),'ad worker uses the local engine too');
+ const prep=fs2.readFileSync(__dirname+'/../native/prepare.mjs','utf8');
+ assert.ok(prep.includes("'vendor'")&&prep.includes("'models'"),'native prepare bundles vendor/ and models/');
+ const big=(rel,min)=>{const st=fs2.statSync(__dirname+'/../'+rel);assert.ok(st.size>min,rel+' is present ('+st.size+' bytes)')};
+ big('vendor/transformers.js',2_000_000);
+ big('vendor/ort-wasm-simd-threaded.jsep.wasm',20_000_000);
+ big('models/whisper-base.en/onnx/encoder_model_quantized.onnx',20_000_000);
+ big('models/whisper-base.en/onnx/decoder_model_merged_quantized.onnx',50_000_000);
+ big('models/whisper-base.en/tokenizer.json',2_000_000);
+ assert.ok(source.includes('transcribe-worker.js?v=14'),'app busts the worker cache');
+});
