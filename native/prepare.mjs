@@ -1,9 +1,10 @@
-import {mkdir,copyFile,readFile,writeFile} from 'node:fs/promises';
+import {mkdir,copyFile,readFile,writeFile,cp} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 const dir=path.dirname(fileURLToPath(import.meta.url)), root=path.dirname(dir), www=path.join(dir,'www');
 await mkdir(www,{recursive:true});
 for(const name of ['index.html','app.js','sw.js','manifest.json','icon.svg','podflow-icon.png','podflow-icon-512.png','transcribe-worker.js','ad-worker.js','universal-ads.js']) await copyFile(path.join(root,name),path.join(www,name));
+for(const d of ['vendor','models'])await cp(path.join(root,d),path.join(www,d),{recursive:true});
 let html=await readFile(path.join(www,'index.html'),'utf8');
 const webVersion=(html.match(/app-version"[^>]*>v?([0-9]+(?:\.[0-9]+)+)/)||[])[1]||'';
 html=html.replace(/<span class="app-version"[^>]*>[^<]*<\/span>/,`<span class="app-version" aria-label="Native version ${webVersion}">v${webVersion} Native</span>`);
