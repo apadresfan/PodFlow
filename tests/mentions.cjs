@@ -371,3 +371,29 @@ test('buildEpisodeInsights generates chapters, summary bullets and key names fro
  assert.ok(ins.names.includes('Bethany Decker'),'key names include the featured person');
  assert.equal(c.buildEpisodeInsights({lines:[{t:0,text:'Hello there.'},{t:5,text:'Bye now.'}]}),null,'a nearly empty transcript yields no insights');
 });
+
+test('newsPhotoFromHtml pulls the headline photo only from articles naming the person',()=>{
+ const c=vm.createContext({URL});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('function newsPhotoFromHtml'),source.indexOf('const PERSON_RE')),c);
+ const page='https://www.cbc.ca/news/canada/edmonton/amber-tuccaro-1.1234567';
+ const html='<html><head><meta property="og:title" content="Amber Tuccaro\'s final phone call released by Alberta RCMP"><meta property="og:image" content="https://i.cbc.ca/1.2345678.1699999999!/fileImage/httpImage/image.jpg_gen/derivatives/16x9_1180/amber-tuccaro.jpg"></head></html>';
+ const got=c.newsPhotoFromHtml(html,page,'Amber Tuccaro');
+ assert.ok(got,'a news photo is pulled when the headline names her');
+ assert.equal(got.credit,'cbc.ca','the photo is credited to the news site');
+ assert.ok(got.src.includes('amber-tuccaro.jpg'),'the article main photo is used');
+ assert.equal(c.newsPhotoFromHtml(html,page,'Henry McCabe'),null,'an article about someone else yields nothing');
+ const mug='<html><head><meta property="og:title" content="Amber Tuccaro suspect in custody"><meta property="og:image" content="https://cdn.example.com/mugshot-123.jpg"></head></html>';
+ assert.equal(c.newsPhotoFromHtml(mug,page,'Amber Tuccaro'),null,'mug shots are rejected');
+ const garbled='<html><head><meta property="og:title" content="Family of Amber Tucaro still seeking answers"><meta property="og:image" content="/images/amber.jpg"></head></html>';
+ const g2=c.newsPhotoFromHtml(garbled,'https://www.ctvnews.ca/canada/story-1','Amber Tuccaro');
+ assert.ok(g2&&g2.src==='https://www.ctvnews.ca/images/amber.jpg','a one-letter-off headline spelling still counts and relative image URLs resolve');
+});
+test('newsImageLookup stays off the web (native app only)',async()=>{
+ const c=vm.createContext({URL});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('function newsPhotoFromHtml'),source.indexOf('const PERSON_RE')),c);
+ assert.equal(await c.newsImageLookup('Amber Tuccaro'),null,'without the native http plugin there is no news pull');
+});

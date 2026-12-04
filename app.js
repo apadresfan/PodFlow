@@ -279,7 +279,7 @@ async function prepareMentions(id){
  }
  mentionState.items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v6')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v7')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
 function mugshotHit(im){return MUGSHOT_RE.test(((im.title||'')+' '+(im.link||'')+' '+(im.full||'')).toLowerCase())}
 function otherNameIn(title,name){
@@ -357,7 +357,7 @@ async function imageLookup(name){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v6',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v7',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name,loose=false){
@@ -405,6 +405,48 @@ async function bingImageLookup(name,loose=false){
   return null;
  }catch{return null}
 }
+function newsPhotoFromHtml(html,pageUrl,name){
+ try{
+  const doc=String(html||'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'");
+  const meta=prop=>{const m=doc.match(new RegExp('<meta[^>]+(?:property|name)=["\']'+prop+'["\'][^>]+content=["\']([^"\']+)["\']','i'))||doc.match(new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']'+prop+'["\']','i'));return m?.[1]?.trim()||''};
+  const title=meta('og:title').replace(/<[^>]+>/g,'').replace(/\s+/g,' ').trim();
+  if(!title)return null;
+  const nameToks=name.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>2);
+  const titleToks=title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if(!nameToks.length||!nameToks.every(nt=>titleToks.some(w=>nearName(w,nt))))return null;
+  let img=meta('og:image')||meta('twitter:image');
+  if(!img)return null;
+  img=new URL(img,pageUrl).href;
+  if(!/^https:/i.test(img))return null;
+  if(MUGSHOT_RE.test((title+' '+pageUrl+' '+img).toLowerCase()))return null;
+  let credit='';try{credit=new URL(pageUrl).hostname.replace(/^www\./,'')}catch{}
+  return {src:img,full:img,link:pageUrl,title,credit:credit||'News photo'};
+ }catch{return null}
+}
+async function newsImageLookup(name){
+ const cacheKey='news:'+name.toLowerCase();
+ if(cacheKey in imgCache)return imgCache[cacheKey];
+ let out=null;
+ try{
+  const http=window.Capacitor?.Plugins?.CapacitorHttp;
+  if(http){
+   const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
+   const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+name+'" news'),headers});
+   const html=String(sr?.data||'').replace(/&amp;/g,'&');
+   const links=[];const seen=new Set();
+   for(const m of html.matchAll(/<h2[^>]*>\s*<a[^>]+href="(https:[^"]+)"/g)){const u=m[1];if(seen.has(u)||/bing\.com|microsoft\.com|msn\.com/.test(u))continue;seen.add(u);links.push(u);if(links.length>=4)break}
+   const images=[];
+   for(const u of links){
+    if(images.length>=2)break;
+    try{const r=await http.get({url:u,headers});const got=newsPhotoFromHtml(r?.data,u,name);if(got&&!images.some(x=>x.full===got.full))images.push(got)}catch{}
+   }
+   if(images.length){const ranked=rankMentionImages(images,name);if(ranked.length)out={images:ranked}}
+  }
+ }catch{}
+ imgCache[cacheKey]=out;
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v7',JSON.stringify(imgCache))}catch{}
+ return out;
+}
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
 const PLACE_RE=/\b(city|town|village|county|state|country|capital|river|lake|mountain|mountains|island|islands|park|neighborhood|neighbourhood|district|region|province|territory|beach|valley|desert|forest|peninsula|bay|harbor|harbour|university|college|hospital|museum|stadium|bridge|castle|palace|cathedral|ocean|sea|volcano|canyon|waterfall|continent|republic|kingdom|borough|township)\b/;
 let kindCache;try{kindCache=JSON.parse(localStorage.getItem('pf-kind-v2')||'{}')}catch{kindCache={}}
@@ -442,7 +484,7 @@ function ensureMention(it){
    const ok=kind==='person'||kind==='place'||(kind==='unknown'&&it.name.includes(' '));
    if(!ok){mentionState.resolved.set(it.key,{rejected:true});return}
    let data;
-   if(kind==='person'||kind==='unknown'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name)}
+   if(kind==='person'||kind==='unknown'){data=await bingImageLookup(it.name,true);if(!data)data=await imageLookup(it.name);if(!data)data=await newsImageLookup(it.name)}
    else{data=await imageLookup(it.name);if(!data)data=await bingImageLookup(it.name,false)}
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
@@ -514,7 +556,7 @@ async function runPhotoLookup(){
  modal(`<h2>${esc(name)}</h2><p class="muted">Searching for photos\u2026</p>`);
  const kind=await mentionKind(name);
  let d;
- if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name)}
+ if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name);if(!d)d=await newsImageLookup(name)}
  else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,false)}
  const gUrl='https://www.google.com/search?tbm=isch&q='+encodeURIComponent(name);
  if(!d?.images?.length){closeModal();window.open(gUrl,'_blank');return}
