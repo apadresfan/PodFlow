@@ -1341,7 +1341,7 @@ async function analyzeSemantic(id,record){
  const job={id,record,cancelled:false,worker:null};semanticJob=job;
  try{
  semanticStatus='Loading advertising language model…';adStatus();
- job.worker=new Worker('./ad-worker.js?v=2',{type:'module'});
+ job.worker=new Worker('./ad-worker.js?v=3',{type:'module'});
  for(const w of todo){
  while(!job.cancelled&&playbackBusy(id)){semanticStatus='AI classification paused while you listen — resumes on pause';adStatus();await new Promise(r=>setTimeout(r,2000))}
  if(job.cancelled||S.current!==id||!S.settings.adSkip||playbackAudioKey!==record.audioKey)break;

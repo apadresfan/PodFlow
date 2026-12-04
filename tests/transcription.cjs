@@ -283,3 +283,14 @@ test('learnShowSpeed remembers a speed chosen during playback for that show only
  assert.equal(c.learnShowSpeed(2),null,'nothing loaded: no learning (that path sets the global default)');
  assert.ok(source.includes('const lt=learnShowSpeed(v);if(lt)toast('),'both speed controls route through the learner');
 });
+
+test('the ad model is self-hosted: the ad worker loads locally and never remotely',()=>{
+ const w=fs.readFileSync(__dirname+'/../ad-worker.js','utf8');
+ assert.ok(w.includes('env.allowLocalModels=true'),'local models allowed');
+ assert.ok(w.includes('env.allowRemoteModels=false'),'remote models forbidden — no Hugging Face fetch');
+ assert.ok(w.includes("env.localModelPath='./models/'"),'models resolve from the bundled models folder');
+ assert.ok(w.includes("'mobilebert-uncased-mnli'"),'the bundled model id is used');
+ assert.ok(!w.includes('Xenova/'),'the remote hub id is gone');
+ const t=fs.readFileSync(__dirname+'/../transcribe-worker.js','utf8');
+ assert.ok(t.includes('env.allowRemoteModels=false'),'the speech worker is local-only too');
+});
