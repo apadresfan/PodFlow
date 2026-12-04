@@ -329,3 +329,45 @@ test('sentence boundaries never glue names together ("Bethany. She")',async()=>{
  assert.ok(!items.some(i=>i.name==='Patel'),'Dr. Patel is not split at the abbreviation');
  assert.ok(items.some(i=>i.name.includes('Patel')),'the Patel mention survives whole');
 });
+
+test('buildEpisodeInsights generates chapters, summary bullets and key names from a transcript',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup')),c);
+ const lines=[
+  {t:0,text:'Welcome back to the show. Today we are telling the story of a young woman from Virginia.'},
+  {t:30,text:'Bethany Decker was twenty one years old and pregnant when she vanished in January of twenty eleven.'},
+  {t:70,text:'Bethany Decker had been living in Ashburn with her husband Emile during that year.'},
+  {t:120,text:'Friends say Bethany Decker told them she was scared of a man she had been seeing.'},
+  {t:180,text:'That man was Ronald Roldan, and he had a history that worried her friends deeply.'},
+  {t:240,text:'She was last seen at her apartment complex on the night of January twenty ninth.'},
+  {t:300,text:'When she missed work the next morning, her coworkers knew something was wrong immediately.'},
+  {t:360,text:'Her car was still in the parking lot and her phone went straight to voicemail.'},
+  {t:430,text:'Police searched the apartment and found no signs of a struggle inside it.'},
+  {t:500,text:'The case went cold for years while her family kept searching for answers.'},
+  {t:600,text:'Welcome back. Years later, Detective Ramos took a fresh look at the case file.'},
+  {t:660,text:'Detective Ramos reinterviewed witnesses and found statements that did not line up.'},
+  {t:720,text:'Detective Ramos focused on the timeline of that last night in Ashburn.'},
+  {t:790,text:'New records showed phone calls that placed Ronald Roldan near the apartment that evening.'},
+  {t:860,text:'Prosecutors eventually charged Ronald Roldan in connection with her disappearance.'},
+  {t:930,text:'Her family finally heard the charges read aloud in a Loudoun County courtroom.'},
+  {t:1000,text:'The courtroom was silent as the judge described the evidence in the case.'},
+  {t:1100,text:'Today the search for Bethany continues, and her family asks anyone with information to call.'},
+  {t:1200,text:'If you know anything about that night, please contact the Loudoun County sheriff office.'},
+ ];
+ const ins=c.buildEpisodeInsights({lines,duration:1210,audioKey:'k1'},[{start:560,end:600}]);
+ assert.ok(ins,'insights are built');
+ assert.equal(ins.key,'k1','insights are keyed to the recording');
+ assert.equal(ins.chapters[0].t,0,'the first chapter starts at 0');
+ assert.ok(ins.chapters.some(x=>x.t===600),'a chapter starts where the commercial break ends');
+ const ts=ins.chapters.map(x=>x.t);
+ assert.ok(ts.every((v,i)=>i===0||v>ts[i-1]),'chapter starts strictly increase');
+ assert.ok(ts.every((v,i)=>((ts[i+1]??1210)-v)<=660),'no chapter runs longer than about ten minutes');
+ assert.ok(ins.chapters.some(x=>x.title==='Bethany Decker'),'a chapter is titled by its featured person');
+ assert.ok(ins.bullets.length>=3,'the summary has at least three bullets');
+ assert.ok(ins.bullets.every(b=>/[.!?]$/.test(b)),'bullets are complete sentences');
+ const allText=lines.map(l=>l.text).join(' ').toLowerCase();
+ assert.ok(ins.bullets.every(b=>allText.includes(b.replace(/[.!?]$/,'').toLowerCase())),'bullets are real sentences from the transcript');
+ assert.ok(ins.names.includes('Bethany Decker'),'key names include the featured person');
+ assert.equal(c.buildEpisodeInsights({lines:[{t:0,text:'Hello there.'},{t:5,text:'Bye now.'}]}),null,'a nearly empty transcript yields no insights');
+});

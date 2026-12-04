@@ -292,6 +292,55 @@ function rankMentionImages(images,name){
  kept.sort((a,b)=>(otherNameIn(a.title,name)?1:0)-(otherNameIn(b.title,name)?1:0));
  return kept;
 }
+function buildEpisodeInsights(record,breaks=[]){
+ const lines=(record?.lines||[]).filter(l=>l.t!=null&&Number.isFinite(Number(l.t))&&String(l.text||'').trim()).map(l=>({t:Number(l.t),text:String(l.text).trim()})).sort((a,b)=>a.t-b.t);
+ if(lines.length<8)return null;
+ const duration=Math.max(lines[lines.length-1].t+5,Number(record?.duration)||0);
+ const stop=new Set("the,a,an,and,or,but,of,to,in,on,at,for,with,as,by,is,are,was,were,be,been,it,its,this,that,i,you,he,she,we,they,my,your,his,her,our,their,me,him,us,them,so,just,like,really,very,yeah,okay,right,now,then,there,here,what,when,where,who,how,why,about,into,over,after,before,while,one,two,im,youre,thats,dont,ive".split(','));
+ const wordsOf=text=>(String(text).toLowerCase().match(/[a-z][a-z'-]{2,}/g)||[]).map(w=>w.replace(/^[-']+|[-']+$/g,'')).filter(w=>w.length>2&&!stop.has(w));
+ const freq=new Map();for(const l of lines)for(const w of wordsOf(l.text))freq.set(w,(freq.get(w)||0)+1);
+ // Chapter split candidates: commercial break ends (content resuming) and
+ // topic-shift cues, spaced 3-10 minutes apart.
+ const cueRe=/\b(welcome back|coming up|moving on|next up|let's (?:talk|get into|move on|turn to)|our (?:next|first) (?:story|case|topic|guest)|today's (?:case|story|episode))\b/i;
+ const candidates=[];
+ for(const b of breaks||[])if(Number.isFinite(b?.end)&&b.end>30&&b.end<duration-60)candidates.push(Math.round(b.end));
+ for(const l of lines)if(l.t>60&&cueRe.test(l.text))candidates.push(Math.round(l.t));
+ candidates.sort((a,b)=>a-b);
+ const starts=[0];let last=0;
+ for(const c of candidates){if(c-last>=180&&duration-c>=120){starts.push(c);last=c}}
+ const merged=[0];let prev=0;
+ for(const s of starts.slice(1)){while(s-prev>600){prev+=420;merged.push(prev)}merged.push(s);prev=s}
+ while(duration-prev>600){prev+=420;merged.push(prev)}
+ while(merged.length>1&&duration-merged[merged.length-1]<120)merged.pop();
+ const chapters=merged.map((t,i)=>{
+  const end=merged[i+1]??duration;
+  const seg=lines.filter(l=>l.t>=t&&l.t<end);
+  let title='';
+  const topName=extractMentions(seg).filter(x=>x.name.includes(' ')).sort((a,b)=>b.times.length-a.times.length)[0];
+  if(topName&&topName.times.length>=2)title=topName.name;
+  if(!title){
+   const segFreq=new Map();for(const l of seg)for(const w of wordsOf(l.text))segFreq.set(w,(segFreq.get(w)||0)+1);
+   const words=[...segFreq.entries()].filter(([,n])=>n>=2).sort((a,b)=>(b[1]*b[1]/(freq.get(b[0])+2))-(a[1]*a[1]/(freq.get(a[0])+2))).slice(0,3).map(([w])=>w[0].toUpperCase()+w.slice(1));
+   title=words.join(' ')||(i===0?'Introduction':'Part '+(i+1));
+  }
+  return {t,title};
+ });
+ // Summary: the most central sentence from each quarter of the episode.
+ const sentences=[];
+ for(const l of lines)for(const s of l.text.split(/(?<=[.!?])\s+/)){const text=s.trim();const n=text.split(/\s+/).filter(Boolean).length;if(n>=6&&n<=34)sentences.push({t:l.t,text})}
+ const nameKeys=extractMentions(lines).filter(x=>x.name.includes(' ')).map(x=>x.key);
+ const score=s=>{let sc=0;for(const w of wordsOf(s.text))sc+=freq.get(w)||0;sc/=Math.sqrt(Math.max(1,s.text.split(/\s+/).length));if(nameKeys.some(k=>s.text.toLowerCase().includes(k)))sc*=1.6;return sc};
+ const bullets=[];const seenHeads=new Set();
+ for(let q=0;q<4;q++){
+  const lo=duration*q/4,hi=duration*(q+1)/4;
+  const pool=sentences.filter(s=>s.t>=lo&&s.t<hi).sort((a,b)=>score(b)-score(a));
+  for(const cand of pool){const head=cand.text.toLowerCase().split(/\s+/).slice(0,5).join(' ');if(seenHeads.has(head))continue;seenHeads.add(head);let text=cand.text[0].toUpperCase()+cand.text.slice(1);if(!/[.!?]$/.test(text))text+='.';bullets.push({t:cand.t,text});break}
+ }
+ bullets.sort((a,b)=>a.t-b.t);
+ if(!bullets.length)return null;
+ const names=extractMentions(lines).sort((a,b)=>((b.name.includes(' ')?1:0)-(a.name.includes(' ')?1:0))||(b.times.length-a.times.length)).filter(x=>x.name.includes(' ')||x.times.length>=5).slice(0,6).map(x=>x.name);
+ return {key:record?.audioKey||'',chapters,bullets:bullets.map(b=>b.text),names,at:Date.now()};
+}
 async function imageLookup(name){
  const key=name.toLowerCase();
  if(key in imgCache)return imgCache[key];
@@ -614,7 +663,8 @@ async function prepareVoiceBoost(id){
 }
 function resumeDeferredScan(){if(adScanPending&&S.settings.adSkip&&S.current&&audio.paused){adScanPending=false;autoPrepareAds(S.current)}}
 let detailId=null;function jump(t){if(detailId&&detailId!==S.current)playEpisode(detailId,t);else if(audio.src)audio.currentTime=t}
-async function openDetails(id=S.current){let e=S.episodes[id];if(!e){toast('Choose an episode first');return}detailId=id;modal(`<h2>${esc(e.title)}</h2><p id="boostLine" class="muted"></p><div class="section">${sanitizedHTML(e.notes)||'<p class="muted">No show notes.</p>'}</div><h3>Chapters</h3><div id="chapters" class="section">${e.chapters?'Loading…':'No creator-provided JSON chapters.'}</div><h3>Transcript</h3><button onclick="openTranscript('${id}')">Open / Generate transcript</button><input placeholder="Search transcript" style="width:100%;margin:10px 0" oninput="document.querySelectorAll('#transcript > *').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(this.value.toLowerCase()))"><div id="transcript" class="transcript">${e.transcript?'Loading…':'No creator-provided transcript.'}</div>`);if(e.chapters)try{let j=JSON.parse(await fetchText(e.chapters));if(detailId===id&&$('chapters'))$('chapters').innerHTML=(j.chapters||[]).map(c=>`<button class="chapter" onclick="jump(${Number(c.startTime)||0})">${fmt(c.startTime)} • ${esc(c.title||'Chapter')}</button>`).join('')}catch{if($('chapters'))$('chapters').textContent='Chapters unavailable (network or CORS).'}storedBoost(id,false).then(b=>{const el=$('boostLine');if(el&&b&&voiceBoostOn())el.textContent='Voice Boost '+(b.db>0?'+':'')+Number(b.db).toFixed(1)+' dB for this recording (speech '+Number(b.speechDb).toFixed(1)+' dB, peak '+Number(b.peakDb).toFixed(1)+' dB)'});if(e.transcript)try{let t=await fetchText(e.transcript);if(detailId!==id||!$('transcript'))return;let lines;try{let j=JSON.parse(t);lines=(j.segments||[]).map(x=>({t:Number(x.startTime??x.start)||0,text:x.body||x.text||''}))}catch{lines=t.replace(/\r/g,'').split(/\n\s*\n/).filter(Boolean).map(x=>{let m=x.match(/((?:\d+:)?\d+:\d+)[.,]\d+\s*-->/);return {t:m?seconds(m[1]):null,text:m?x.split('\n').filter(l=>!l.includes('-->')&&!/^\d+$/.test(l)).join(' '):x}})}$('transcript').innerHTML=lines.map(l=>l.t===null?`<p>${esc(l.text)}</p>`:`<button onclick="jump(${l.t})">${fmt(l.t)} • ${esc(l.text)}</button>`).join('')}catch{if($('transcript'))$('transcript').textContent='Transcript unavailable (network or CORS).'}}
+async function openDetails(id=S.current){let e=S.episodes[id];if(!e){toast('Choose an episode first');return}detailId=id;modal(`<h2>${esc(e.title)}</h2><p id="boostLine" class="muted"></p><div id="aiSummary"></div><div class="section">${sanitizedHTML(e.notes)||'<p class="muted">No show notes.</p>'}</div><h3>Chapters</h3><div id="chapters" class="section">${e.chapters?'Loading…':'No creator-provided JSON chapters.'}</div><h3>Transcript</h3><button onclick="openTranscript('${id}')">Open / Generate transcript</button><input placeholder="Search transcript" style="width:100%;margin:10px 0" oninput="document.querySelectorAll('#transcript > *').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(this.value.toLowerCase()))"><div id="transcript" class="transcript">${e.transcript?'Loading…':'No creator-provided transcript.'}</div>`);if(e.chapters)try{let j=JSON.parse(await fetchText(e.chapters));if(detailId===id&&$('chapters'))$('chapters').innerHTML=(j.chapters||[]).map(c=>`<button class="chapter" onclick="jump(${Number(c.startTime)||0})">${fmt(c.startTime)} • ${esc(c.title||'Chapter')}</button>`).join('')}catch{if($('chapters'))$('chapters').textContent='Chapters unavailable (network or CORS).'}storedBoost(id,false).then(b=>{const el=$('boostLine');if(el&&b&&voiceBoostOn())el.textContent='Voice Boost '+(b.db>0?'+':'')+Number(b.db).toFixed(1)+' dB for this recording (speech '+Number(b.speechDb).toFixed(1)+' dB, peak '+Number(b.peakDb).toFixed(1)+' dB)'});
+(async()=>{try{const rec=await storedTranscript(id);if(detailId!==id||!rec?.lines?.length)return;let ins=rec.aiInsights;if(!ins||ins.key!==(rec.audioKey||'')){ins=buildEpisodeInsights(rec,id===S.current?adRanges:[]);if(ins){rec.aiInsights=ins;try{await putBlob(transcriptKey(id),rec)}catch{}}}if(!ins||detailId!==id)return;const sum=$('aiSummary');if(sum)sum.innerHTML='<h3>✦ Episode summary</h3><div class="section">'+ins.bullets.map(b=>'<p>• '+esc(b)+'</p>').join('')+(ins.names?.length?'<p class="muted">Key names: '+ins.names.map(esc).join(', ')+'</p>':'')+'</div>';if(!e.chapters){const ch=$('chapters');if(ch)ch.innerHTML=ins.chapters.map(c=>'<button class="chapter" onclick="jump('+c.t+')">'+fmt(c.t)+' • '+esc(c.title)+'</button>').join('')+'<p class="muted">Auto-generated from the transcript.</p>'}}catch{}})();if(e.transcript)try{let t=await fetchText(e.transcript);if(detailId!==id||!$('transcript'))return;let lines;try{let j=JSON.parse(t);lines=(j.segments||[]).map(x=>({t:Number(x.startTime??x.start)||0,text:x.body||x.text||''}))}catch{lines=t.replace(/\r/g,'').split(/\n\s*\n/).filter(Boolean).map(x=>{let m=x.match(/((?:\d+:)?\d+:\d+)[.,]\d+\s*-->/);return {t:m?seconds(m[1]):null,text:m?x.split('\n').filter(l=>!l.includes('-->')&&!/^\d+$/.test(l)).join(' '):x}})}$('transcript').innerHTML=lines.map(l=>l.t===null?`<p>${esc(l.text)}</p>`:`<button onclick="jump(${l.t})">${fmt(l.t)} • ${esc(l.text)}</button>`).join('')}catch{if($('transcript'))$('transcript').textContent='Transcript unavailable (network or CORS).'}}
 let dbPromise;function db(){if(dbPromise)return dbPromise;dbPromise=new Promise((resolve,reject)=>{let r=indexedDB.open('podflow-audio',1);r.onupgradeneeded=()=>r.result.createObjectStore('audio');r.onsuccess=()=>{let conn=r.result;conn.onversionchange=()=>{try{conn.close()}catch{};dbPromise=null};conn.onclose=()=>{dbPromise=null};resolve(conn)};r.onerror=()=>{dbPromise=null;reject(r.error)}});return dbPromise}
 async function dbOp(mode,fn){for(let attempt=0;;attempt++){let d=await db();try{return await new Promise((resolve,reject)=>{let tx=d.transaction('audio',mode),r=fn(tx.objectStore('audio'));tx.oncomplete=()=>resolve(r.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})}catch(e){let closed=e?.name==='InvalidStateError'||/closing|closed/i.test(e?.message||'');if(!closed||attempt>=1)throw e;dbPromise=null}}}const getBlob=id=>dbOp('readonly',s=>s.get(id));const putBlob=(id,b)=>dbOp('readwrite',s=>s.put(b,id));const delBlob=id=>dbOp('readwrite',s=>s.delete(id));let downloading=new Set(),downloadProgress={};
 const downloadJobs=new Map(),downloadErrors=new Map();
