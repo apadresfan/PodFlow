@@ -465,7 +465,43 @@ function sanitizedHTML(s){let doc=new DOMParser().parseFromString(s||'','text/ht
 
 let transcriptJob=null,transcriptView=null,transcriptActive=null,transcriptFollow=true;
 const transcriptKey=id=>'transcript:'+id;
-async function storedTranscript(id){try{return await getBlob(transcriptKey(id))}catch{return null}}
+async function storedTranscript(id){try{const rec=await getBlob(transcriptKey(id));if(rec?.lines?.length){const dict=knownNames(id);if(dict.length)rec.lines=rec.lines.map(l=>({...l,text:repairTranscriptText(l.text,dict)}))}return rec}catch{return null}}
+function knownNames(id){
+ const e=S.episodes[id];if(!e)return[];
+ const showKey=(S.shows[e.show]?.title||'').toLowerCase();
+ const found=new Map();
+ const clean=w=>w.toLowerCase().replace(/[^a-z]/g,'');
+ const addRun=raw=>{
+  let words=raw.split(/[ \t]+/).map(w=>w.replace(/^[^A-Za-z]+|[^A-Za-z'’-]+$/g,'')).filter(Boolean);
+  while(words.length&&MENTION_STOP.has(clean(words[0])))words.shift();
+  while(words.length&&MENTION_STOP.has(clean(words[words.length-1])))words.pop();
+  if(words.length<2)return;
+  const variants=words.length>2?[words.slice(0,3),words.slice(-2)]:[words];
+  for(const v of variants){
+   const name=v.join(' '),key=v.map(clean).join(' ');
+   if(!key||key===showKey||MENTION_PHRASES.has(name.toLowerCase()))continue;
+   if(!found.has(key))found.set(key,{name,key});
+  }
+ };
+ for(const text of [e.title||'',String(e.notes||'').replace(/<[^>]+>/g,' ').slice(0,20000)])
+  for(const m of text.matchAll(/\b[A-Z][A-Za-z'’.-]*(?:[ \t]+[A-Z][A-Za-z'’.-]*)+/g))addRun(m[0]);
+ return [...found.values()].slice(0,40);
+}
+function repairTranscriptText(text,dict){
+ if(!dict?.length||!text)return text;
+ const clean=w=>w.toLowerCase().replace(/[^a-z]/g,'');
+ return text.replace(/\b[A-Z][A-Za-z'’.-]*(?:[ \t]+[A-Z][A-Za-z'’.-]*)+/g,run=>{
+  const trail=run.match(/[.,;:!?]+$/)?.[0]||'';
+  const words=(trail?run.slice(0,-trail.length):run).split(/[ \t]+/);
+  const runKey=words.map(clean).join(' ');
+  if(dict.some(c=>c.key===runKey))return run;
+  for(const cand of dict){
+   const cw=cand.key.split(' ');
+   if(cw.length===words.length&&words.every((w,i)=>nearName(clean(w),cw[i])))return cand.name+trail;
+  }
+  return run;
+ });
+}
 function parseTranscript(raw){try{const j=JSON.parse(raw);const arr=Array.isArray(j)?j:j.segments||j.chunks||[];return arr.map(x=>({t:Number(x.startTime??x.start??x.timestamp?.[0])||0,text:String(x.body||x.text||'')})).filter(x=>x.text)}catch{return raw.replace(/\r/g,'').replace(/^WEBVTT[^\n]*\n/,'').split(/\n\s*\n/).filter(x=>x.trim()).map(x=>{const lines=x.split('\n'),i=lines.findIndex(l=>l.includes('-->'));return i<0?{t:null,text:x.trim()}:{t:seconds(lines[i].split('-->')[0].trim().replace(',','.')),text:lines.slice(i+1).join(' ').replace(/<[^>]*>/g,'')}}).filter(x=>x.text)}}
 function transcriptStatus(id,msg){if(transcriptView===id&&$('txStatus'))$('txStatus').textContent=msg;if(S.current===id&&transcriptJob?.id===id){adAnalysisStatus=msg;adStatus()}}
 function followTranscript(){const box=$('txLines');if(!box||!$('modal').open||$('modal').dataset.kind!=='transcript')return;const current=transcriptView===S.current;$('txPlay').textContent=current&&!audio.paused?'Ⅱ':'▶';$('txPlay').setAttribute('aria-label',current&&!audio.paused?'Pause':'Play');$('txClock').textContent=fmt(current?audio.currentTime:0);$('txSeek').max=current&&Number.isFinite(audio.duration)?audio.duration:S.episodes[transcriptView]?.length||100;$('txSeek').value=current?audio.currentTime:0;if(!current||!transcriptFollow||$('txSearch').value)return;if(audio.seeking)return;const time=audio.currentTime,rows=Array.from(box.querySelectorAll('[data-time]'));let active=null;for(const row of rows){if(Number(row.dataset.time)<=time)active=row;else break}if(active&&transcriptJob?.id===transcriptView&&time-Number(active.dataset.time)>18)active=null;if(active!==transcriptActive){transcriptActive?.classList.remove('tx-active');transcriptActive=active;if(active){active.classList.add('tx-active');const y=box.scrollTop+active.getBoundingClientRect().top-box.getBoundingClientRect().top-(box.clientHeight-active.offsetHeight)*.4;box.scrollTo({top:Math.max(0,y),behavior:Math.abs((followTranscript.lastTime??time)-time)>3?'auto':'smooth'})}}followTranscript.lastTime=time}
@@ -480,8 +516,9 @@ function cancelTranscript(){const j=transcriptJob;if(j){j.cancelled=true;j.worke
 async function generateTranscript(id,automatic=false,existing=null){if(transcriptJob){transcriptStatus(id,'Another transcription is running.');return}const e=S.episodes[id];if(!e)return;if(!automatic&&!confirm('Generate an English AI transcript on this device? First use downloads a speech model. Keep PodFlow open; long episodes may exceed phone memory.'))return;
 const job={id,cancelled:false,record:existing?.source==='AI-generated'?existing:{source:'AI-generated',complete:false,lines:[],completedChunks:[]}};job.record.completedChunks??=[];transcriptJob=job;adStatus();drawTranscript(id,job.record);let ctx;
 try{transcriptStatus(id,'Reading episode audio…');let blob=await getBlob(id);const sourceKey=blob&&S.downloads[id]?String(S.downloads[id].date)+':'+blob.size:null;if(job.record.audioKey!==sourceKey){job.record.lines=[];job.record.completedChunks=[];job.record.complete=false;delete job.record.repairAttempts;delete job.record.repairSuccess;delete job.record.repairRetryCounts;delete job.record.boundaryRepairAttempted;delete job.record.semantic}job.record.audioKey=sourceKey;if(!blob){if(!e.url)throw Error('No audio available');const res=await fetch(e.url,{credentials:'omit'});if(!res.ok)throw Error('Audio unavailable');blob=await res.blob()}if(job.cancelled)throw Error('Cancelled');const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw Error('Audio decoding is unsupported');ctx=new AC({sampleRate:16000});const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());blob=null;if(S.settings.adSkip&&S.current===id&&sourceKey===playbackAudioKey)await loadUniversalProfile(id,job.record,decoded);if(S.settings.silenceTrim){const quiet=scanSilence(decoded);await putBlob('silence:'+id,{audioKey:sourceKey,ranges:quiet});if(S.current===id&&sourceKey&&sourceKey===playbackAudioKey){silenceEpisode=id;silenceRanges=quiet;drawSmartTimeline()}}const rate=decoded.sampleRate;const duration=decoded.duration;job.record.duration=duration;const channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));job.worker=new Worker('./transcribe-worker.js?v=13',{type:'module'});
+const nameDict=knownNames(id);
 const checkedClosings=new Set();
-const chunkSize=15;let pending=Array.from({length:Math.ceil(duration/chunkSize)},(_,i)=>i*chunkSize).filter(t=>!job.record.completedChunks.includes(t));if(!job.record.completedChunks.length)job.record.lines=[];while(pending.length){if(job.cancelled)throw Error('Cancelled');const playhead=S.current===id?audio.currentTime:0;const target=Math.floor(playhead/chunkSize)*chunkSize;let index=pending.indexOf(target);if(index<0){index=pending.findIndex(t=>t>=target);if(index<0)index=0}if(adPreflight===id){index=0}else if(S.settings.adSkip&&S.current===id){const ahead=pending.findIndex(t=>t>=Math.max(0,target-30));if(ahead>=0)index=ahead}const start=pending.splice(index,1)[0];const end=Math.min(duration,start+chunkSize);const samples=new Float32Array(Math.ceil((end-start)*16000));for(let i=0;i<samples.length;i++){const pos=Math.min(decoded.length-1,Math.floor((start+i/16000)*rate));let v=0;for(const ch of channels)v+=ch[pos];samples[i]=v/channels.length}transcriptStatus(id,'Transcribing '+fmt(start)+' of '+fmt(duration)+'…');const lines=await new Promise((resolve,reject)=>{job.reject=reject;job.worker.onmessage=({data})=>{if(data.status)transcriptStatus(id,data.status);else if(data.error)reject(Error(data.error));else resolve(data.lines)};job.worker.onerror=()=>reject(Error('Speech model could not start'));job.worker.postMessage({samples,offset:start},[samples.buffer])});job.record.lines.push(...lines.filter(l=>l.text));job.record.lines.sort((a,b)=>a.t-b.t);job.record.completedChunks.push(start);await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip&&S.current===id){
+const chunkSize=15;let pending=Array.from({length:Math.ceil(duration/chunkSize)},(_,i)=>i*chunkSize).filter(t=>!job.record.completedChunks.includes(t));if(!job.record.completedChunks.length)job.record.lines=[];while(pending.length){if(job.cancelled)throw Error('Cancelled');const playhead=S.current===id?audio.currentTime:0;const target=Math.floor(playhead/chunkSize)*chunkSize;let index=pending.indexOf(target);if(index<0){index=pending.findIndex(t=>t>=target);if(index<0)index=0}if(adPreflight===id){index=0}else if(S.settings.adSkip&&S.current===id){const ahead=pending.findIndex(t=>t>=Math.max(0,target-30));if(ahead>=0)index=ahead}const start=pending.splice(index,1)[0];const end=Math.min(duration,start+chunkSize+3);const samples=new Float32Array(Math.ceil((end-start)*16000));for(let i=0;i<samples.length;i++){const pos=Math.min(decoded.length-1,Math.floor((start+i/16000)*rate));let v=0;for(const ch of channels)v+=ch[pos];samples[i]=v/channels.length}transcriptStatus(id,'Transcribing '+fmt(start)+' of '+fmt(duration)+'…');const lines=await new Promise((resolve,reject)=>{job.reject=reject;job.worker.onmessage=({data})=>{if(data.status)transcriptStatus(id,data.status);else if(data.error)reject(Error(data.error));else resolve(data.lines)};job.worker.onerror=()=>reject(Error('Speech model could not start'));job.worker.postMessage({samples,offset:start},[samples.buffer])});job.record.lines.push(...lines.filter(l=>l.text&&(start+chunkSize>=duration||l.t<start+chunkSize)).map(l=>({...l,text:repairTranscriptText(l.text,nameDict)})));job.record.lines.sort((a,b)=>a.t-b.t);job.record.completedChunks.push(start);await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip&&S.current===id){
  setAdRecord(id,job.record);
  // Revisit a damaged closing that is already on disk when resuming, too.
  if(sourceKey&&sourceKey===playbackAudioKey){
@@ -1031,7 +1068,7 @@ function transcriptRepairChunks(record){
 }
 function validRepairRows(rows,start,end){return (rows||[]).filter(l=>Number.isFinite(l.t)&&l.t>=start&&l.t<end&&String(l.text||'').trim()&&!corruptAdText(l.text)).map(l=>({...l,end:Number.isFinite(l.end)?Math.min(end,l.end):null}));}
 async function transcribeRepairChunk(job,id,key,decoded,channels,start,end,step){
- const rate=decoded.sampleRate,replacements=[];
+ const rate=decoded.sampleRate,replacements=[],dict=knownNames(id);
    for(let p=start;p<end;p+=step){
     const q=Math.min(end,p+step),offset=p,limit=q,samples=new Float32Array(Math.ceil((limit-offset)*16000));
     for(let k=0;k<samples.length;k++){const pos=Math.min(decoded.length-1,Math.floor((offset+k/16000)*rate));for(const ch of channels)samples[k]+=ch[pos]/channels.length;}
@@ -1040,7 +1077,7 @@ async function transcribeRepairChunk(job,id,key,decoded,channels,start,end,step)
     if(job.cancelled||S.current!==id||key!==playbackAudioKey)throw Error('Repair cancelled');
     const valid=validRepairRows(lines,p,q);if(!valid.length||lines.some(l=>corruptAdText(l.text)||suspiciousTranscriptDuration(l))){return []}replacements.push(...valid);
    }
- return replacements.map(l=>l.text).join(' ').trim().split(/\s+/).length>=8?replacements:[];
+ return replacements.map(l=>l.text).join(' ').trim().split(/\s+/).length>=8?replacements.map(l=>({...l,text:repairTranscriptText(l.text,dict)})):[];
 }
 async function repairTranscript(id,record,force=false){
  if(!record?.complete||record.audioKey!==playbackAudioKey||id!==S.current||!S.settings.adSkip)return false;
