@@ -207,3 +207,28 @@ test('mergeRepairLines replaces the seam line instead of duplicating it',()=>{
  assert.equal(merged.find(l=>l.t===207.16).text,'repaired seam line','the repaired version wins');
  assert.ok(merged.some(l=>l.text==='before')&&merged.some(l=>l.text==='after'),'neighbouring lines are untouched');
 });
+
+test('smartRewindSeconds scales the rewind with the pause length',()=>{
+ const c=vm.createContext({audio:{addEventListener(){}}});
+ vm.runInContext(source.slice(source.indexOf('function smartRewindSeconds'),source.indexOf('let detailMentions')),c);
+ assert.equal(c.smartRewindSeconds(0),0);
+ assert.equal(c.smartRewindSeconds(59),0,'under a minute: no rewind');
+ assert.equal(c.smartRewindSeconds(60),5);
+ assert.equal(c.smartRewindSeconds(599),5);
+ assert.equal(c.smartRewindSeconds(600),10);
+ assert.equal(c.smartRewindSeconds(3599),10);
+ assert.equal(c.smartRewindSeconds(3600),15);
+ assert.equal(c.smartRewindSeconds(21599),15);
+ assert.equal(c.smartRewindSeconds(21600),30);
+ assert.equal(c.smartRewindSeconds(86400*3),30,'the rewind caps at 30 seconds');
+ assert.equal(c.smartRewindSeconds(NaN),0);
+});
+test('smart rewind wiring: positions carry a timestamp, cold resume rewinds, explicit jumps do not',()=>{
+ assert.ok(source.includes('positionAt:{}'),'state stores position timestamps');
+ assert.ok(source.includes('S.positionAt[S.current]=Date.now()'),'persistPosition stamps the save time');
+ const peStart=source.indexOf('async function playEpisode');
+ const pe=source.slice(peStart,source.indexOf('function togglePlay',peStart));
+ assert.ok(pe.includes('at==null')&&pe.includes('smartRewindSeconds'),'playEpisode rewinds only implicit resumes');
+ assert.ok(pe.includes('pauseStamp=null'),'a fresh load clears the pause stamp');
+ assert.ok(source.includes("setSetting('smartRewind'"),'Settings has the Smart rewind toggle');
+});
