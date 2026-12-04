@@ -306,6 +306,16 @@ function rankMentionImages(images,name){
  kept.sort((a,b)=>(otherNameIn(a.title,name)?1:0)-(otherNameIn(b.title,name)?1:0));
  return kept;
 }
+// New transcript lines landed for this episode (a repair merge, or a
+// transcription completing): the mention list was built from the old lines,
+// so mark it stale and clear it — the mention card logic re-prepares it
+// from the updated transcript. Resolved photo lookups survive (prepareMentions
+// carries them over for the same episode), so nothing is re-fetched.
+function invalidateMentions(id){
+ if(mentionState.id!==id)return;
+ mentionState.done=false;mentionState.lastTry=0;mentionState.items=[];mentionState.shownKey=null;mentionState.current=null;
+ setMentionArt(null);
+}
 function buildEpisodeInsights(record,breaks=[]){
  const lines=(record?.lines||[]).filter(l=>l.t!=null&&Number.isFinite(Number(l.t))&&String(l.text||'').trim()).map(l=>({t:Number(l.t),text:String(l.text).trim()})).sort((a,b)=>a.t-b.t);
  if(lines.length<8)return null;
@@ -692,7 +702,7 @@ const chunkSize=15;let pending=Array.from({length:Math.ceil(duration/chunkSize)}
  }
 }
 drawTranscript(id,job.record)}
-job.record.complete=true;await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip)setAdRecord(id,job.record);checkOffline();transcriptStatus(id,'AI transcript complete. Review for accuracy.');toast('Transcript ready');
+job.record.complete=true;invalidateMentions(id);await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip)setAdRecord(id,job.record);checkOffline();transcriptStatus(id,'AI transcript complete. Review for accuracy.');toast('Transcript ready');
 }catch(err){if(S.current===id){adAnalysisStatus=job.cancelled?'Analysis cancelled':'Analysis failed: '+(err.message||err);adStatus()}transcriptStatus(id,job.cancelled?'Cancelled. Completed portions are saved.':'Transcription failed: '+(err.message||err)+'. Try a downloaded episode or a computer.');toast(job.cancelled?'Transcription cancelled':'Transcription could not finish')}finally{job.worker?.terminate();if(ctx)try{await ctx.close()}catch{}transcriptJob=null;if(job.record.complete&&S.current===id&&S.settings.adSkip)analyzeCompletedRecord(id,job.record);if(adPreflight===id)adPreflight=null;drawTranscript(id,job.record);adStatus();if(adScanPending){adScanPending=false;if(S.settings.adSkip)autoPrepareAds(S.current)}}}
 
 function playbackBusy(id){return S.current===id&&!!audio.src&&!audio.paused}
@@ -1280,7 +1290,7 @@ async function repairTranscript(id,record,force=false){
  if(!record?.complete||record.audioKey!==playbackAudioKey||id!==S.current||!S.settings.adSkip)return false;
  const boundary=adBoundaryRepairChunks(record,adRanges);const chunks=[...new Set([...boundary,...transcriptRepairChunks(record)])].filter(t=>force||(record.repairRetryCounts?.[t]||0)<2||boundary.includes(t)&&!record.boundaryRepairAttempted?.includes(t));
  if(!chunks.length||transcriptJob||semanticJob)return false;
- const key=record.audioKey,job={id,record,cancelled:false};transcriptJob=job;let ctx;
+ const key=record.audioKey,job={id,record,cancelled:false};transcriptJob=job;let ctx;let mergedAny=false;
  while(!job.cancelled&&playbackBusy(id))await new Promise(r=>setTimeout(r,2000));
  try{
   transcriptStatus(id,'Repairing '+chunks.length+' damaged transcript sections…');
@@ -1297,13 +1307,13 @@ async function repairTranscript(id,record,force=false){
    else{const runStart=prevRepairStart==null||start!==prevRepairStart+15;replacements=await transcribeRepairWide(job,id,key,decoded,channels,start,end,runStart?start-15:start-7.5);prevRepairStart=start}
    if(!record.repairAttempts.includes(start))record.repairAttempts.push(start);record.repairRetryCounts[start]=(record.repairRetryCounts[start]||0)+1;if(boundary.includes(start)&&!record.boundaryRepairAttempted.includes(start))record.boundaryRepairAttempted.push(start);
    if(replacements.length&&replacements.map(l=>l.text).join(' ').split(/\s+/).length>=8){
-    record.lines=mergeRepairLines(record.lines,replacements,start,end);if(!record.repairSuccess.includes(start))record.repairSuccess.push(start);
+    record.lines=mergeRepairLines(record.lines,replacements,start,end);mergedAny=true;if(!record.repairSuccess.includes(start))record.repairSuccess.push(start);
     if(record.semantic?.scores)for(const k of Object.keys(record.semantic.scores)){const [s,e]=k.split(':').map(Number);if(s<end+25&&e>start-25)delete record.semantic.scores[k]}
    }
    await putBlob(transcriptKey(id),record);setAdRecord(id,record);drawTranscript(id,record);
   }
  }catch(e){if(!job.cancelled&&S.current===id){adAnalysisStatus='Transcript repair incomplete: '+(e.message||e);adStatus()}}
- finally{job.worker?.terminate();if(ctx)try{await ctx.close()}catch{}if(transcriptJob===job)transcriptJob=null;if(S.current===id&&key===playbackAudioKey&&S.settings.adSkip){setAdRecord(id,record);analyzeSemantic(id,record)}if(adScanPending){adScanPending=false;if(S.settings.adSkip)autoPrepareAds(S.current)}}
+ finally{if(mergedAny)invalidateMentions(id);job.worker?.terminate();if(ctx)try{await ctx.close()}catch{}if(transcriptJob===job)transcriptJob=null;if(S.current===id&&key===playbackAudioKey&&S.settings.adSkip){setAdRecord(id,record);analyzeSemantic(id,record)}if(adScanPending){adScanPending=false;if(S.settings.adSkip)autoPrepareAds(S.current)}}
  return true;
 }
 async function analyzeCompletedRecord(id,record,forceRepair=false){

@@ -423,3 +423,31 @@ test('title anchoring tolerates a two-edit garble (Amber Tocaro -> Amber Tuccaro
  assert.ok(!items.some(i=>i.name==='Amber Tocaro'),'no garbled item remains');
  assert.ok(items.some(i=>i.name==='Henry McCabe'),'the second title name is untouched');
 });
+
+test('invalidateMentions rebuilds the mention list after a transcript repair',async()=>{
+ const prepSlice=source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup'));
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ c.mentionState={id:null,items:[],resolved:new Map(),pending:new Set(),shownKey:null,token:0,preparing:false,done:false,lastTry:0};
+ c.S={episodes:{ep1:{title:'MURDERED: Amber Tuccaro // Henry McCabe',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ let lines=[
+  {t:176,text:'Amber Tocaro was twenty six years old when she got into that vehicle.'},
+  {t:210,text:'The last phone call of Amber Tocaro was recorded by the man driving.'},
+ ];
+ c.storedTranscript=async()=>({lines,complete:true});
+ c.transcriptJob=null;c.adEpisode=null;c.adRecord=null;c.navigator={onLine:true};c.setMentionArt=()=>{};
+ vm.runInContext(prepSlice,c);
+ await c.prepareMentions('ep1');
+ let amber=c.mentionState.items.find(i=>i.name==='Amber Tuccaro');
+ assert.ok(amber,'her name is anchored before the repair');
+ assert.deepEqual(JSON.parse(JSON.stringify(amber.times)),[176,210]);
+ // The repair lands: a new mention of her inside the old hole.
+ lines=[...lines,{t:226,text:'Amber flew from her hometown to Edmonton with her young son.'}];
+ c.invalidateMentions('ep1');
+ assert.equal(c.mentionState.done,false,'the mention list is marked stale');
+ assert.equal(c.mentionState.items.length,0,'stale mentions are cleared');
+ await c.prepareMentions('ep1');
+ amber=c.mentionState.items.find(i=>i.name==='Amber Tuccaro');
+ assert.ok(amber,'still anchored after the rebuild');
+ assert.deepEqual(JSON.parse(JSON.stringify(amber.times)),[176,210,226],'the repaired mention joins her times');
+});
