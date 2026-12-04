@@ -105,3 +105,36 @@ test('every automatic ad analysis stage defers to playback, not just transcripti
  const rep=source.slice(source.indexOf('async function repairTranscript'),source.indexOf('async function analyzeCompletedRecord'));
  assert.ok(rep.includes('while(!job.cancelled&&playbackBusy(id))'),'transcript repair holds during playback');
 });
+
+test('loudness computes a per-episode Voice Boost gain from the acoustic profile',()=>{
+ const c=vm.createContext({});c.self=c;
+ vm.runInContext(fs.readFileSync(__dirname+'/../universal-ads.js','utf8'),c);
+ const U=c.PodFlowUniversal;
+ assert.ok(typeof U.loudness==='function','loudness is exported');
+ const prof=(db,peakDb)=>{const frames=Array.from({length:120},()=>[db,0,0,0]);const fine=Array.from({length:600},()=>{const a=Array(9).fill(0);a[0]=db;a[8]=Math.pow(10,(peakDb-db)/20);return a});return{frames,fine}};
+ assert.equal(U.loudness(prof(-19,-3)).gainDb,0,'an on-target episode needs no gain');
+ assert.equal(U.loudness(prof(-27,-20)).gainDb,8,'a quiet episode is boosted toward the target');
+ assert.equal(U.loudness(prof(-27,-9)).gainDb,7,'the peak ceiling trims the boost');
+ assert.equal(U.loudness(prof(-31,-25)).gainDb,12,'boost is capped at +12 dB');
+ assert.equal(U.loudness(prof(-13,-1)).gainDb,-6,'a loud episode is turned down');
+ assert.equal(U.loudness(null),null,'no profile, no measurement');
+ assert.equal(U.loudness({frames:[]}),null,'empty profile, no measurement');
+});
+
+test('Voice Boost wiring: setting, deferred measurement, native tap control',()=>{
+ assert.ok(source.includes("S.settings.voiceBoost!==false?'checked':''"),'the Settings toggle defaults on for existing users');
+ assert.ok(source.includes("if(k==='voiceBoost')"),'changing the setting re-applies the boost');
+ assert.ok(source.includes('async function prepareVoiceBoost(id)'),'the measurement entry point exists');
+ assert.ok(source.includes('if(playbackBusy(id)){boostPending=true;return}'),'measurement defers while the episode plays');
+ assert.ok(source.includes("putBlob('boost:'+id"),'the measured gain is stored per recording');
+ assert.ok(source.includes('prepareVoiceBoost(id);if(S.settings.adSkip'),'playback applies or schedules the boost');
+ assert.ok(source.includes('if(boostPending)prepareVoiceBoost(S.current)'),'a pause resumes the measurement');
+ const facade=fs.readFileSync(__dirname+'/../native/native-audio.js','utf8');
+ assert.ok(facade.includes('target.nativeBoost='),'the native facade exposes nativeBoost');
+ assert.ok(facade.includes('plugin.setBoost({db:boostDb})'),'the facade re-applies the boost to each new episode');
+ const swift=fs.readFileSync(__dirname+'/../native/PodFlowAudioPlugin.swift','utf8');
+ assert.ok(swift.includes('"setBoost"'),'the plugin registers setBoost');
+ assert.ok(swift.includes('MTAudioProcessingTapCreate'),'the plugin builds the audio tap');
+ assert.ok(swift.includes('audioTapProcessor'),'the tap is attached through an audio mix');
+ assert.ok(swift.includes('func setBoost'),'the plugin handles setBoost');
+});

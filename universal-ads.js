@@ -294,5 +294,23 @@
   return out.sort((a,b)=>a.start-b.start);
  }
  function applyFeedback(ranges,corrections,rejections){let out=ranges.filter(r=>!(rejections||[]).some(x=>Math.min(x.end,r.end)-Math.max(x.start,r.start)>Math.min(r.end-r.start,x.end-x.start)*.35));for(const c of corrections||[]){out=out.filter(r=>Math.min(r.end,c.end)<=Math.max(r.start,c.start));out.push({...c,confidence:'Manual'})}return out.sort((a,b)=>a.start-b.start)}
- root.PodFlowUniversal={acousticProfile,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,reconcileRetail,applyFeedback,chapterAds,notesAds};
+ // Voice Boost measurement: a per-episode gain from the acoustic profile.
+ // Speech level is the median loudness of non-silent 0.5s frames; the peak
+ // comes from the fine frames' crest factor. Aim speech at -19 dBFS, cap the
+ // change at +/-12 dB, and never boost peaks past -2 dBFS.
+ function loudness(profile){
+  const frames=profile?.frames;if(!frames?.length)return null;
+  const active=frames.map(f=>f[0]).filter(db=>Number.isFinite(db)&&db>-50).sort((a,b)=>a-b);
+  if(active.length<10)return null;
+  const speechDb=active[Math.floor(active.length/2)];
+  let peakDb=-Infinity;
+  for(const f of profile?.fine||[]){const p=f[0]+20*Math.log10(Math.max(1,f[8]||1));if(p>peakDb)peakDb=p}
+  if(!Number.isFinite(peakDb))peakDb=speechDb+12;
+  let gainDb=Math.max(-12,Math.min(12,-19-speechDb));
+  gainDb=Math.max(-12,Math.min(gainDb,-2-peakDb));
+  if(Math.abs(gainDb)<0.75)gainDb=0;
+  const r=x=>Math.round(x*10)/10;
+  return {speechDb:r(speechDb),peakDb:r(peakDb),gainDb:r(gainDb)};
+ }
+ root.PodFlowUniversal={acousticProfile,loudness,fineBoundary,refineStarts,signature,fingerprints,transitions,fuse,refine,wholeBreaks,reconcileRetail,applyFeedback,chapterAds,notesAds};
 })(typeof self!=='undefined'?self:globalThis);

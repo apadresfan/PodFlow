@@ -2,12 +2,49 @@ import Foundation
 import Capacitor
 import AVFoundation
 import MediaPlayer
+import AudioToolbox
+
+// Voice Boost: a shared gain cell the audio tap reads on the render thread.
+private final class BoostBox {
+ var gain: Float = 1
+ var isFloat = false
+ var bitsPerChannel: UInt32 = 0
+}
+private func pfTapInit(tap: MTAudioProcessingTap, clientInfo: UnsafeMutableRawPointer?, storageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
+ storageOut.pointee = clientInfo
+}
+private func pfTapFinalize(tap: MTAudioProcessingTap) {}
+private func pfTapFormatChange(tap: MTAudioProcessingTap, format: UnsafePointer<AudioStreamBasicDescription>) {
+ let box = Unmanaged<BoostBox>.fromOpaque(MTAudioProcessingTapStorage(tap)).takeUnretainedValue()
+ box.isFloat = (format.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+ box.bitsPerChannel = format.pointee.mBitsPerChannel
+}
+private func pfTapProcess(tap: MTAudioProcessingTap, numberFrames: CMItemCount, flags: MTAudioProcessingTapFlags, bufferListInOut: UnsafeMutablePointer<AudioBufferList>, numberFramesOut: UnsafeMutablePointer<CMItemCount>, flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>) {
+ var frameCount = numberFrames
+ let status = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut, flagsOut, nil, &frameCount)
+ numberFramesOut.pointee = frameCount
+ guard status == noErr else { return }
+ let box = Unmanaged<BoostBox>.fromOpaque(MTAudioProcessingTapStorage(tap)).takeUnretainedValue()
+ let g = box.gain
+ if g == 1 || !box.isFloat || box.bitsPerChannel != 32 { return }
+ for buffer in UnsafeMutableAudioBufferListPointer(bufferListInOut) {
+  guard let data = buffer.mData else { continue }
+  let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+  let samples = data.bindMemory(to: Float.self, capacity: count)
+  for i in 0..<count {
+   var y = samples[i] * g
+   if y > 0.95 { y = 0.95 + 0.05 * tanhf((y - 0.95) / 0.05) }
+   else if y < -0.95 { y = -0.95 - 0.05 * tanhf((-y - 0.95) / 0.05) }
+   samples[i] = y
+  }
+ }
+}
 
 @objc(PodFlowAudioPlugin)
 public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  public let identifier = "PodFlowAudioPlugin"
  public let jsName = "PodFlowAudio"
- public let pluginMethods: [CAPPluginMethod] = ["loadAudio","playAudio","pauseAudio","seekAudio","setRate","state","beginFile","appendFile","finishFile","setMetadata","setSkips"].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
+ public let pluginMethods: [CAPPluginMethod] = ["loadAudio","playAudio","pauseAudio","seekAudio","setRate","state","beginFile","appendFile","finishFile","setMetadata","setSkips","setBoost"].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
  private let player = AVPlayer()
  private var rate: Float = 1
  private var generation = 0
@@ -26,6 +63,9 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  private var wanted = false
  private var seeking = false
  private var skipEvents: [[String:Any]] = []
+ private var boostDb: Double = 0
+ private let boostBox = BoostBox()
+ private var boostTap: MTAudioProcessingTap?
  private var commercialHistory: [[String:Any]] = []
  private var commercialSequence = 0
  private func logCommercial(_ status: String, _ range: (Double,Double,String), _ from: Double, _ landed: Double? = nil) {
@@ -36,6 +76,24 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
   if commercialHistory.count>32 {commercialHistory.removeFirst()}
  }
  private func main(_ f: @escaping () -> Void) { DispatchQueue.main.async(execute: f) }
+ private func ensureBoostTap() -> MTAudioProcessingTap? {
+  if let t = boostTap { return t }
+  var callbacks = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0, clientInfo: Unmanaged.passUnretained(boostBox).toOpaque(), init: pfTapInit, finalize: pfTapFinalize, formatChange: pfTapFormatChange, process: pfTapProcess)
+  var tap: MTAudioProcessingTap?
+  if MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) == noErr { boostTap = tap }
+  return boostTap
+ }
+ private func applyBoostMix() {
+  guard let item = player.currentItem else { return }
+  if abs(boostDb) < 0.5 { if item.audioMix != nil { item.audioMix = nil }; return }
+  if item.audioMix != nil { return }
+  guard let tap = ensureBoostTap(), let track = item.tracks.first(where: { $0.assetTrack?.mediaType == .audio })?.assetTrack else { return }
+  let params = AVMutableAudioMixInputParameters(track: track)
+  params.audioTapProcessor = tap
+  let mix = AVMutableAudioMix()
+  mix.inputParameters = [params]
+  item.audioMix = mix
+ }
  private func time() -> Double { let t=player.currentTime().seconds; return t.isFinite ? max(0,t) : 0 }
  private func duration() -> Double { let t=player.currentItem?.duration.seconds ?? 0; return t.isFinite ? max(0,t) : 0 }
  private func snapshot() -> [String:Any] { ["generation":generation,"position":time(),"duration":duration(),"paused": !wanted,"seeking":seeking,"ready":player.currentItem?.status == .readyToPlay,"error":player.currentItem?.error?.localizedDescription ?? "","skipEvents":skipEvents,"commercialHistory":commercialHistory] }
@@ -62,11 +120,12 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
   c.skipBackwardCommand.addTarget{[weak self] _ in self?.main{guard let s=self else{return};s.seek(s.time()-s.back)};return .success}
   c.changePlaybackPositionCommand.addTarget{[weak self] e in guard let e=e as? MPChangePlaybackPositionCommandEvent else{return .commandFailed};self?.main{self?.seek(e.positionTime)};return .success}
  }
- @objc func loadAudio(_ call: CAPPluginCall) { main { [weak self] in guard let self = self else { call.reject("Audio engine unavailable"); return }; guard let raw=call.getString("url"),let u=URL(string:raw),["https","http","file"].contains(u.scheme ?? "") else{call.reject("Invalid audio URL");return};if u.isFileURL && u != self.tempFile {call.reject("Invalid local audio file");return};self.wanted=false;self.seeking=false;self.player.pause();self.itemObservation=nil;self.player.replaceCurrentItem(with:nil);if let old=self.activeFile,old != u {try? FileManager.default.removeItem(at:old)};self.activeFile=u.isFileURL ? u:nil;self.generation=call.getInt("generation") ?? 0;self.skips=[];self.skipEvents=[];self.commercialHistory=[];let item=AVPlayerItem(url:u);item.audioTimePitchAlgorithm = .timeDomain;self.player.replaceCurrentItem(with:item);let g=self.generation;self.itemObservation=item.observe(\.status,options:[.initial,.new]){[weak self] item,_ in DispatchQueue.main.async{[weak self] in guard let self=self,self.generation==g else{return};if item.status == .readyToPlay {self.updateNowPlaying();self.emit("loadedmetadata")}else if item.status == .failed {self.wanted=false;self.emit("error")}}};call.resolve() } }
+ @objc func loadAudio(_ call: CAPPluginCall) { main { [weak self] in guard let self = self else { call.reject("Audio engine unavailable"); return }; guard let raw=call.getString("url"),let u=URL(string:raw),["https","http","file"].contains(u.scheme ?? "") else{call.reject("Invalid audio URL");return};if u.isFileURL && u != self.tempFile {call.reject("Invalid local audio file");return};self.wanted=false;self.seeking=false;self.player.pause();self.itemObservation=nil;self.player.replaceCurrentItem(with:nil);if let old=self.activeFile,old != u {try? FileManager.default.removeItem(at:old)};self.activeFile=u.isFileURL ? u:nil;self.generation=call.getInt("generation") ?? 0;self.skips=[];self.skipEvents=[];self.commercialHistory=[];let item=AVPlayerItem(url:u);item.audioTimePitchAlgorithm = .timeDomain;self.player.replaceCurrentItem(with:item);self.applyBoostMix();let g=self.generation;self.itemObservation=item.observe(\.status,options:[.initial,.new]){[weak self] item,_ in DispatchQueue.main.async{[weak self] in guard let self=self,self.generation==g else{return};if item.status == .readyToPlay {self.applyBoostMix();self.updateNowPlaying();self.emit("loadedmetadata")}else if item.status == .failed {self.wanted=false;self.emit("error")}}};call.resolve() } }
  @objc func playAudio(_ call: CAPPluginCall){main{self.start();call.resolve()}}
  @objc func pauseAudio(_ call: CAPPluginCall){main{self.stop();call.resolve()}}
  @objc func seekAudio(_ call: CAPPluginCall){main{self.seek(call.getDouble("position") ?? 0);call.resolve()}}
  @objc func setRate(_ call: CAPPluginCall){main{self.rate=Float(max(0.5,min(3,call.getDouble("rate") ?? 1)));if self.wanted{self.player.rate=self.rate};self.updateNowPlaying();call.resolve()}}
+ @objc func setBoost(_ call: CAPPluginCall){main{let db=max(-12,min(12,call.getDouble("db") ?? 0));self.boostDb=db;self.boostBox.gain=Float(pow(10,db/20));self.applyBoostMix();call.resolve()}}
  @objc func state(_ call: CAPPluginCall){main{call.resolve(self.snapshot())}}
  @objc func setMetadata(_ call: CAPPluginCall){main{self.titleText=call.getString("title") ?? "PodFlow";self.artistText=call.getString("artist") ?? "";self.back=call.getDouble("back") ?? 15;self.forward=call.getDouble("forward") ?? 30;MPRemoteCommandCenter.shared().skipBackwardCommand.preferredIntervals=[NSNumber(value:self.back)];MPRemoteCommandCenter.shared().skipForwardCommand.preferredIntervals=[NSNumber(value:self.forward)];self.updateNowPlaying();call.resolve()}}
  @objc func setSkips(_ call: CAPPluginCall){main{self.skips=(call.getArray("ranges",JSObject.self) ?? []).compactMap{r in guard let a=r["start"] as? Double,let b=r["end"] as? Double,a.isFinite,b.isFinite,b>a else{return nil};return(a,b,r["kind"] as? String ?? "ad")};call.resolve()}}
