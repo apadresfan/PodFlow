@@ -1243,6 +1243,10 @@ function transcriptRepairChunks(record){
  return [...out].sort((a,b)=>a-b);
 }
 function validRepairRows(rows,start,end){return (rows||[]).filter(l=>Number.isFinite(l.t)&&l.t>=start&&l.t<end&&String(l.text||'').trim()&&!corruptAdText(l.text)).map(l=>({...l,end:Number.isFinite(l.end)?Math.min(end,l.end):null}));}
+function mergeRepairLines(lines,replacements,start,end){
+ const spanStart=Math.min(start,...replacements.map(l=>l.t)),spanEnd=Math.max(end,...replacements.map(l=>Number.isFinite(l.end)?l.end:l.t+5));
+ return lines.filter(l=>{const le=Number.isFinite(l.end)?l.end:l.t+5;return l.t>=spanEnd||le<=spanStart}).concat(replacements).sort((a,b)=>a.t-b.t);
+}
 async function transcribeRepairChunk(job,id,key,decoded,channels,start,end,step){
  const rate=decoded.sampleRate,replacements=[],dict=knownNames(id);
    for(let p=start;p<end;p+=step){
@@ -1254,6 +1258,23 @@ async function transcribeRepairChunk(job,id,key,decoded,channels,start,end,step)
     const valid=validRepairRows(lines,p,q);if(!valid.length||lines.some(l=>corruptAdText(l.text)||suspiciousTranscriptDuration(l))){return []}replacements.push(...valid);
    }
  return replacements.map(l=>l.text).join(' ').trim().split(/\s+/).length>=8?replacements.map(l=>({...l,text:repairTranscriptText(l.text,dict)})):[];
+}
+// Wide repair for damaged chunks: short slices come back blank from the
+// speech model on speech-over-music sections (verified on the Amber Tuccaro
+// episode: 15s/18s/22.5s windows return nothing, 30s windows transcribe), so
+// each damaged 15s chunk is retried as ONE 30s window starting before the
+// chunk (15s before for the first chunk of a run, 7.5s otherwise), keeping
+// the lines that overlap the chunk.
+async function transcribeRepairWide(job,id,key,decoded,channels,start,end,windowStart){
+ const rate=decoded.sampleRate,dict=knownNames(id);
+ const w0=Math.max(0,Math.min(windowStart,end-5)),w1=Math.min(decoded.duration,w0+30);
+ const samples=new Float32Array(Math.ceil((w1-w0)*16000));
+ for(let k=0;k<samples.length;k++){const pos=Math.min(decoded.length-1,Math.floor((w0+k/16000)*rate));for(const ch of channels)samples[k]+=ch[pos]/channels.length}
+ transcriptStatus(id,'Repairing transcript '+fmt(start)+'…');
+ const lines=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Repair model timed out')),120000);const finish=(fn,v)=>{clearTimeout(timer);fn(v)};job.reject=e=>finish(reject,e);job.worker.onmessage=({data})=>{if(data.status)transcriptStatus(id,data.status);else if(data.error)finish(reject,Error(data.error));else finish(resolve,data.lines)};job.worker.onerror=()=>finish(reject,Error('Repair worker failed'));job.worker.postMessage({samples,offset:w0},[samples.buffer])});
+ if(job.cancelled||S.current!==id||key!==playbackAudioKey)throw Error('Repair cancelled');
+ const kept=(lines||[]).filter(l=>Number.isFinite(l.t)&&String(l.text||'').trim()&&l.t<end&&(Number.isFinite(l.end)?l.end:l.t+5)>start&&!corruptAdText(l.text)&&!suspiciousTranscriptDuration(l));
+ return kept.map(l=>l.text).join(' ').trim().split(/\s+/).filter(Boolean).length>=8?kept.map(l=>({...l,text:repairTranscriptText(l.text,dict)})):[];
 }
 async function repairTranscript(id,record,force=false){
  if(!record?.complete||record.audioKey!==playbackAudioKey||id!==S.current||!S.settings.adSkip)return false;
@@ -1267,15 +1288,16 @@ async function repairTranscript(id,record,force=false){
   const AC=window.AudioContext||window.webkitAudioContext;ctx=new AC({sampleRate:16000});const decoded=await ctx.decodeAudioData(await blob.arrayBuffer()),rate=decoded.sampleRate,channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));
   job.worker=new Worker('./transcribe-worker.js?v=16',{type:'module'});
   record.repairAttempts??=[];record.repairSuccess??=[];record.repairRetryCounts??={};record.boundaryRepairAttempted??=[];
+  let prevRepairStart=null;
   for(const start of chunks){
    while(!job.cancelled&&playbackBusy(id))await new Promise(r=>setTimeout(r,2000));
    if(job.cancelled||S.current!==id||key!==playbackAudioKey||!S.settings.adSkip)break;
    const end=Math.min(decoded.duration,start+15);let replacements=[];
-   const step=boundary.includes(start)?5:record.repairAttempts.includes(start)?5:7.5;
-   replacements=await transcribeRepairChunk(job,id,key,decoded,channels,start,end,step);
+   if(boundary.includes(start)){replacements=await transcribeRepairChunk(job,id,key,decoded,channels,start,end,5);prevRepairStart=null}
+   else{const runStart=prevRepairStart==null||start!==prevRepairStart+15;replacements=await transcribeRepairWide(job,id,key,decoded,channels,start,end,runStart?start-15:start-7.5);prevRepairStart=start}
    if(!record.repairAttempts.includes(start))record.repairAttempts.push(start);record.repairRetryCounts[start]=(record.repairRetryCounts[start]||0)+1;if(boundary.includes(start)&&!record.boundaryRepairAttempted.includes(start))record.boundaryRepairAttempted.push(start);
    if(replacements.length&&replacements.map(l=>l.text).join(' ').split(/\s+/).length>=8){
-    record.lines=record.lines.filter(l=>l.t<start||l.t>=end).concat(replacements).sort((a,b)=>a.t-b.t);if(!record.repairSuccess.includes(start))record.repairSuccess.push(start);
+    record.lines=mergeRepairLines(record.lines,replacements,start,end);if(!record.repairSuccess.includes(start))record.repairSuccess.push(start);
     if(record.semantic?.scores)for(const k of Object.keys(record.semantic.scores)){const [s,e]=k.split(':').map(Number);if(s<end+25&&e>start-25)delete record.semantic.scores[k]}
    }
    await putBlob(transcriptKey(id),record);setAdRecord(id,record);drawTranscript(id,record);

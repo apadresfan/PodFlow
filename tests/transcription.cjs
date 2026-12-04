@@ -156,3 +156,54 @@ test('transcriptRepairChunks flags a ~90-second hole for repair (ceiling raised 
  ],repairAttempts:[],repairSuccess:[]};
  assert.equal(c.transcriptRepairChunks(wide).length,0,'a gap beyond 3 minutes (a real interlude) is still left alone');
 });
+
+test('wide repair retries a damaged chunk as one 30s window and keeps overlapping lines',async()=>{
+ const c=vm.createContext({setTimeout,clearTimeout});
+ vm.runInContext(source.slice(source.indexOf('function corruptAdText'),source.indexOf('async function repairTranscript')),c);
+ c.fmt=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+ c.transcriptStatus=()=>{};c.knownNames=()=>[];c.repairTranscriptText=t=>t;
+ c.S={current:'ep1'};c.playbackAudioKey='k1';
+ const dur=400,rate=16000;
+ const decoded={sampleRate:rate,duration:dur,length:dur*rate};
+ const channels=[new Float32Array(dur*rate)];
+ const seen=[];
+ const job={cancelled:false,worker:{postMessage(msg){seen.push({offset:msg.offset,len:msg.samples.length});const off=msg.offset;const reply=off<210?[
+   {t:off+5,end:off+16,text:'So when I heard her podcast that highlights these stories of indigenous people'},
+   {t:off+17.5,end:off+24,text:'whose cases have been so poorly handled by the system'},
+   {t:off+24.5,end:off+31,text:'I finally understood why this story got so little attention'},
+ ]:[
+   {t:off+5,end:off+11,text:'Amber flew from her hometown to the city of Edmonton that weekend'},
+   {t:off+12,end:off+18,text:'with her fourteen month old son and a female friend of hers'},
+   {t:off+19,end:off+26,text:'She told her mother she just wanted to get away for the weekend'},
+ ];job.worker.onmessage({data:{lines:reply}})}}};
+ const out=await c.transcribeRepairWide(job,'ep1','k1',decoded,channels,225,240,217.5);
+ assert.equal(seen.length,1,'one worker call per damaged chunk');
+ assert.equal(seen[0].offset,217.5,'the window starts 7.5s before a continuation chunk');
+ assert.equal(seen[0].len,480000,'the window is a full 30 seconds of samples');
+ assert.ok(out.length>=2,'recovered lines are returned');
+ assert.ok(out.every(l=>l.t<240&&(l.end??l.t+5)>225),'every kept line overlaps the damaged chunk');
+ const out2=await c.transcribeRepairWide(job,'ep1','k1',decoded,channels,210,225,195);
+ assert.equal(seen[1].offset,195,'a run-start chunk window starts 15s before it');
+ assert.ok(out2.some(l=>l.t===200),'a line starting before the chunk but ending inside it is kept whole');
+});
+test('wide repair leaves a genuinely empty gap empty',async()=>{
+ const c=vm.createContext({setTimeout,clearTimeout});
+ vm.runInContext(source.slice(source.indexOf('function corruptAdText'),source.indexOf('async function repairTranscript')),c);
+ c.fmt=t=>String(t);c.transcriptStatus=()=>{};c.knownNames=()=>[];c.repairTranscriptText=t=>t;
+ c.S={current:'ep1'};c.playbackAudioKey='k1';
+ const dur=400,rate=16000,decoded={sampleRate:rate,duration:dur,length:dur*rate},channels=[new Float32Array(dur*rate)];
+ const silent={cancelled:false,worker:{postMessage(){silent.worker.onmessage({data:{lines:[{t:217.5,text:''}]}})}}};
+ assert.equal((await c.transcribeRepairWide(silent,'ep1','k1',decoded,channels,225,240,217.5)).length,0,'silence in, nothing out');
+ const sparse={cancelled:false,worker:{postMessage(){sparse.worker.onmessage({data:{lines:[{t:230,end:233,text:'um uh yeah'}]}})}}};
+ assert.equal((await c.transcribeRepairWide(sparse,'ep1','k1',decoded,channels,225,240,217.5)).length,0,'a few stray words stay below the 8-word bar');
+});
+test('mergeRepairLines replaces the seam line instead of duplicating it',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function corruptAdText'),source.indexOf('async function repairTranscript')),c);
+ const old=[{t:201.48,end:207.16,text:'before'},{t:207.16,end:212.92,text:'old seam line'},{t:300,end:304.04,text:'after'}];
+ const rep=[{t:207.16,end:213.5,text:'repaired seam line'},{t:213.5,end:220,text:'recovered words here'}];
+ const merged=c.mergeRepairLines(old,rep,210,225);
+ assert.equal(merged.filter(l=>l.t===207.16).length,1,'the seam line appears exactly once');
+ assert.equal(merged.find(l=>l.t===207.16).text,'repaired seam line','the repaired version wins');
+ assert.ok(merged.some(l=>l.text==='before')&&merged.some(l=>l.text==='after'),'neighbouring lines are untouched');
+});
