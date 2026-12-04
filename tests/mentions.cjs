@@ -397,3 +397,29 @@ test('newsImageLookup stays off the web (native app only)',async()=>{
  vm.runInContext(source.slice(source.indexOf('function newsPhotoFromHtml'),source.indexOf('const PERSON_RE')),c);
  assert.equal(await c.newsImageLookup('Amber Tuccaro'),null,'without the native http plugin there is no news pull');
 });
+
+test('title anchoring tolerates a two-edit garble (Amber Tocaro -> Amber Tuccaro)',async()=>{
+ const prepSlice=source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup'));
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ assert.equal(c.nearName('tocaro','tuccaro'),false,'the general rule stays at one edit');
+ assert.equal(c.nearName2('tocaro','tuccaro'),true,'the title rule allows two edits');
+ c.mentionState={id:null,items:[],resolved:new Map(),pending:new Set(),shownKey:null,token:0,preparing:false,done:false,lastTry:0};
+ c.S={episodes:{ep1:{title:'MURDERED: Amber Tuccaro // Henry McCabe',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ c.storedTranscript=async()=>({lines:[
+  {t:176,text:'Amber Tocaro was twenty six years old when she got into that vehicle.'},
+  {t:210,text:'The last phone call of Amber Tocaro was recorded by the man driving.'},
+  {t:260,text:'Police released the recording of Amber Tocaro asking where they were going.'},
+  {t:1204,text:'Henry McCabe was found in the lake weeks after he disappeared.'},
+  {t:1300,text:'The family of Henry McCabe still wants answers about that night.'},
+ ],complete:true});
+ c.transcriptJob=null;c.adEpisode=null;c.adRecord=null;c.navigator={onLine:true};
+ vm.runInContext(prepSlice,c);
+ await c.prepareMentions('ep1');
+ const items=c.mentionState.items;
+ const amber=items.find(i=>i.name==='Amber Tuccaro');
+ assert.ok(amber,'the two-edit garble folds into the title spelling Amber Tuccaro');
+ assert.deepEqual(JSON.parse(JSON.stringify(amber.times)),[176,210,260],'her mention times carry over');
+ assert.ok(!items.some(i=>i.name==='Amber Tocaro'),'no garbled item remains');
+ assert.ok(items.some(i=>i.name==='Henry McCabe'),'the second title name is untouched');
+});

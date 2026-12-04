@@ -169,6 +169,20 @@ function nearName(a,b){
  }
  return prev[b.length]<=1;
 }
+// Two-edit tolerance, used ONLY against the episode title's authoritative
+// spelling: "Amber Tocaro" in a transcript vs "Amber Tuccaro" in the title is
+// a two-edit garble (missing u and c) that the one-edit rule misses.
+function nearName2(a,b){
+ if(a===b)return true;
+ if(a.length<4||b.length<4)return false;
+ let prev=Array.from({length:b.length+1},(_,j)=>j);
+ for(let i=1;i<=a.length;i++){
+  const cur=[i];
+  for(let j=1;j<=b.length;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+  prev=cur;
+ }
+ return prev[b.length]<=2;
+}
 function extractMentions(lines){
  const found=new Map();
  const runRe=/[A-Z][A-Za-z'’.-]*(?:\s+(?:[A-Z][A-Za-z'’.-]*|of|the|de|and|for|&))*/g;
@@ -269,7 +283,7 @@ async function prepareMentions(id){
  for(const tn of titleNames){
   const tks=tn.key.split(' ');
   let host=mentionState.items.find(x=>x.key===tn.key)||null;
-  const twin=mentionState.items.find(x=>x!==host&&x.name.includes(' ')&&x.key.split(' ').length===tks.length&&x.key.split(' ').every((w,k)=>nearName(w,tks[k])));
+  const twin=mentionState.items.find(x=>x!==host&&x.name.includes(' ')&&x.key.split(' ').length===tks.length&&x.key.split(' ').every((w,k)=>nearName2(w,tks[k])));
   const bare=mentionState.items.find(x=>x!==host&&x!==twin&&!x.name.includes(' ')&&nearName(x.key,tks[0]));
   if(twin||bare){
    if(!host){host={name:tn.name,key:tn.key,times:[]};mentionState.items.push(host)}
