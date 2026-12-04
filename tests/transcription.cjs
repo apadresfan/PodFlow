@@ -138,3 +138,21 @@ test('Voice Boost wiring: setting, deferred measurement, native tap control',()=
  assert.ok(swift.includes('audioTapProcessor'),'the tap is attached through an audio mix');
  assert.ok(swift.includes('func setBoost'),'the plugin handles setBoost');
 });
+
+test('transcriptRepairChunks flags a ~90-second hole for repair (ceiling raised to 3 minutes)',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function corruptAdText'),source.indexOf('function validRepairRows')),c);
+ const rec={duration:3600,lines:[
+  {t:207,end:222,text:'Missing and Murdered I am all about the work that she is doing. So when I heard her podcast that highlights'},
+  {t:300,end:312,text:'I was going to say the royal mounted police did not take it seriously at all.'},
+  {t:318,end:330,text:'The family had been calling the detachment for days with no response from anyone.'},
+ ],repairAttempts:[],repairSuccess:[]};
+ const chunks=c.transcriptRepairChunks(rec);
+ assert.ok(chunks.includes(225)&&chunks.includes(285),'the hole between 3:27 and 5:00 is flagged for re-transcription: '+chunks.join(','));
+ assert.ok(!chunks.includes(315),'normal tight spacing between later lines is not flagged');
+ const wide={duration:3600,lines:[
+  {t:0,end:8,text:'Welcome back to the show everyone, we have a really great episode for you today.'},
+  {t:212,end:220,text:'After that long musical interlude we are back with the story of what happened next.'},
+ ],repairAttempts:[],repairSuccess:[]};
+ assert.equal(c.transcriptRepairChunks(wide).length,0,'a gap beyond 3 minutes (a real interlude) is still left alone');
+});

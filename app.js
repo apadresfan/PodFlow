@@ -1238,7 +1238,7 @@ function transcriptRepairChunks(record){
   const t=rows[i].t, start=Math.max(0,Math.floor(t/15)*15),end=Math.min(duration,Math.max(start+15,Math.min(t+45,rows[i+1]?.t??t+15)));
   for(let p=start;p<end;p+=15)out.add(p);
  }
- for(let i=1;i<rows.length;i++){const prev=rows[i-1],next=rows[i],end=Number.isFinite(prev.end)?prev.end:prev.t+5;if(next.t-end>=9&&next.t-end<=75){for(let t=Math.floor(end/15)*15;t<next.t;t+=15)if(Math.min(t+15,next.t)-Math.max(t,end)>=7&&!(record?.repairSuccess||[]).includes(t))out.add(t)}}
+ for(let i=1;i<rows.length;i++){const prev=rows[i-1],next=rows[i],end=Number.isFinite(prev.end)?prev.end:prev.t+5;if(next.t-end>=9&&next.t-end<=180){for(let t=Math.floor(end/15)*15;t<next.t;t+=15)if(Math.min(t+15,next.t)-Math.max(t,end)>=7&&!(record?.repairSuccess||[]).includes(t))out.add(t)}}
  for(const t of record?.repairAttempts||[])if(Number.isFinite(t)&&t>=0&&t<duration&&!(record?.repairSuccess||[]).includes(t))out.add(t);
  return [...out].sort((a,b)=>a-b);
 }
