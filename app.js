@@ -147,6 +147,16 @@ function finish(){let id=S.current;if(!id)return;if(!S.played[id])stats().comple
 // the web (Openverse) for photos and show one in the full player.
 const MENTION_STOP=new Set(('i,the,a,an,and,but,or,so,it,he,she,we,they,you,this,that,there,here,what,when,where,who,why,how,if,in,on,at,to,of,for,with,as,by,is,are,was,were,be,been,not,no,yes,well,okay,ok,right,now,then,just,like,thanks,thank,welcome,hello,hi,yeah,oh,let,lets,one,first,second,january,february,march,april,may,june,july,august,september,october,november,december,monday,tuesday,wednesday,thursday,friday,saturday,sunday,u.s,u.s.a,us,its,god,jesus,christ,lord,heaven,hell,satan,bible,id,ids,hey,wow,please,sorry,patreon').split(','));
 const MENTION_PHRASES=new Set(['good morning','good evening','good night','good afternoon','breaking news','stay tuned','welcome back','coming up','thank you','of course']);
+const NAME_ABBREV=new Set(['dr','mr','mrs','ms','st','jr','sr','prof','hon','vs','u.s','u.k','u.s.a','d.c','mt','ft','gen','sen','rep','gov','sgt','cpl','pvt','ave','blvd','dept','est','inc','ltd','co']);
+// True when a capitalized word ends a sentence ("Bethany."), as opposed to an
+// abbreviation or initial that continues a name ("Dr.", "U.S.", "J.").
+function endsSentenceWord(w){
+ const core=String(w).replace(/['"’”)\]]+$/,'');
+ if(!/[.!?]$/.test(core))return false;
+ const base=core.replace(/[.!?]+$/,'');
+ if(/^[A-Z]$/.test(base))return false;
+ return !NAME_ABBREV.has(base.toLowerCase());
+}
 function nearName(a,b){
  if(a===b)return true;
  if(a.length<4||b.length<4)return false;
@@ -168,7 +178,14 @@ function extractMentions(lines){
   const text=String(line.text);let m;
   runRe.lastIndex=0;
   while((m=runRe.exec(text))){
-   let words=m[0].replace(/\s+/g,' ').trim().split(' ');
+   // The word pattern allows periods, so one run can span a sentence
+   // boundary ("Bethany. She"); split it into per-sentence segments first.
+   const rawWords=m[0].replace(/\s+/g,' ').trim().split(' ');
+   const segs=[];let cur=[];
+   for(const w of rawWords){cur.push(w);if(endsSentenceWord(w)){cur[cur.length-1]=w.replace(/['"’”)\]]*[.!?]+['"’”)\]]*$/,'');segs.push(cur);cur=[]}}
+   if(cur.length)segs.push(cur);
+   for(let si=0;si<segs.length;si++){
+   let words=segs[si];
    while(words.length>1&&/^(of|the|de|and|for|&)$/i.test(words[words.length-1]))words.pop();
    while(words.length>1&&MENTION_STOP.has(words[0].toLowerCase().replace(/[.']/g,'')))words.shift();
    let name=words.join(' ').replace(/['’]s$/,'').replace(/[.,'-]+$/,'').trim();
@@ -177,11 +194,12 @@ function extractMentions(lines){
    if(parts.every(w=>MENTION_STOP.has(w.replace(/[.']/g,''))))continue;
    if(words.some(w=>/^(it|that|there|here|what|let|i|we|you|they|he|she)'(s|m|re|ve|ll|d)$/i.test(w)||/^(don|can|won|isn|aren|didn|doesn|couldn|wouldn|shouldn|wasn|weren|haven|hasn)'t$/i.test(w)))continue;
    if(MENTION_PHRASES.has(name.toLowerCase()))continue;
-   const sentenceStart=m.index===0?prevEnds:/[.!?]\s$/.test(text.slice(0,m.index));
+   const sentenceStart=si>0?true:(m.index===0?prevEnds:/[.!?]\s$/.test(text.slice(0,m.index)));
    const key=name.toLowerCase();
    let e=found.get(key);
    if(!e){e={name,key,times:[],count:0,mid:false};found.set(key,e)}
    e.count++;e.times.push(t);if(!sentenceStart)e.mid=true;
+   }
   }
   prevEnds=/[.!?]['"’)]?\s*$/.test(text);
  }
@@ -506,7 +524,13 @@ function knownNames(id){
   }
  };
  for(const text of [e.title||'',String(e.notes||'').replace(/<[^>]+>/g,' ').slice(0,20000)])
-  for(const m of text.matchAll(/\b[A-Z][A-Za-z'’.-]*(?:[ \t]+[A-Z][A-Za-z'’.-]*)+/g))addRun(m[0]);
+  for(const m of text.matchAll(/\b[A-Z][A-Za-z'’.-]*(?:[ \t]+[A-Z][A-Za-z'’.-]*)+/g)){
+   // Same sentence-boundary split as extractMentions: "Decker. She" must not
+   // become a dictionary entry.
+   let cur=[];
+   for(const w of m[0].split(/[ \t]+/)){cur.push(w);if(endsSentenceWord(w)){addRun(cur.join(' '));cur=[]}}
+   if(cur.length)addRun(cur.join(' '));
+  }
  return [...found.values()].slice(0,40);
 }
 function repairTranscriptText(text,dict){

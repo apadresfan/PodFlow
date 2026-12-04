@@ -301,3 +301,31 @@ test('mug shots are dropped and solo-name photos rank first (Bethany Decker set)
  const oout=await o.imageLookup('Bethany Decker');
  assert.ok(oout&&oout.images.length===1&&oout.images[0].full==='https://img.example/her2.jpg','library path drops the mug shot too');
 });
+
+test('sentence boundaries never glue names together ("Bethany. She")',async()=>{
+ const prepSlice=source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup'));
+ const setup=(title,lines)=>{
+  const c=vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+  c.mentionState={id:null,items:[],resolved:new Map(),pending:new Set(),shownKey:null,token:0,preparing:false,done:false,lastTry:0};
+  c.S={episodes:{ep1:{title,show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+  c.storedTranscript=async()=>({lines,complete:true});
+  c.transcriptJob=null;c.adEpisode=null;c.adRecord=null;c.navigator={onLine:true};
+  vm.runInContext(prepSlice,c);
+  return c;
+ };
+ const cS=setup('MISSING: Bethany Decker',[
+  {t:10,text:'They kept searching for Bethany. She had vanished without a trace.'},
+  {t:40,text:'Nobody had seen Bethany. The trail went cold that winter.'},
+  {t:70,text:'The file was reviewed by Dr. Patel in Loudoun County.'},
+ ]);
+ await cS.prepareMentions('ep1');
+ const items=cS.mentionState.items;
+ assert.ok(!items.some(i=>i.name==='Bethany. She'||i.name==='Bethany She'),'no glued "Bethany. She" item');
+ assert.ok(!items.some(i=>i.key.includes('bethany she')),'no glued key in any form');
+ const bd=items.find(i=>i.name==='Bethany Decker');
+ assert.ok(bd,'sentence-final Bethany still anchors to Bethany Decker');
+ assert.deepEqual(JSON.parse(JSON.stringify(bd.times)),[10,40],'both sentence-final mentions kept');
+ assert.ok(!items.some(i=>i.name==='Patel'),'Dr. Patel is not split at the abbreviation');
+ assert.ok(items.some(i=>i.name.includes('Patel')),'the Patel mention survives whole');
+});

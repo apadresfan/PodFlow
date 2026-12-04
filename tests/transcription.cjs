@@ -71,3 +71,14 @@ test('the ONNX glue is served under a .js name (Capacitor iOS has no .mjs MIME t
   assert.ok(src.includes("new URL('./vendor/',self.location.href).href"),w+' anchors asset paths at the worker location (absolute URLs)');
  }
 });
+
+test('knownNames does not learn names across sentence boundaries',()=>{
+ const c=loadHelpers();
+ c.S={episodes:{ep1:{title:'MISSING: Bethany Decker',show:'sh1',notes:'<p>Bethany Decker. She was last seen near Ashburn. Her husband Emile Decker spoke to reporters.</p>'}},
+      shows:{sh1:{title:'Crime Junkie'}}};
+ const keys=JSON.parse(JSON.stringify(c.knownNames('ep1').map(d=>d.key)));
+ assert.ok(keys.includes('bethany decker'),'the real name is learned');
+ assert.ok(keys.includes('emile decker'),'a later name is learned');
+ assert.ok(!keys.includes('decker she'),'no cross-sentence dictionary entry');
+ assert.ok(!keys.some(k=>k.endsWith(' she')),'no entry glued to the next sentence');
+});
