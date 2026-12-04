@@ -15,12 +15,15 @@ private final class BoostBox {
 private let sharedBoostBox = BoostBox()
 private func pfTapInit(tap: MTAudioProcessingTap, clientInfo: UnsafeMutableRawPointer?, storageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {}
 private func pfTapFinalize(tap: MTAudioProcessingTap) {}
-private func pfTapFormatChange(tap: MTAudioProcessingTap, format: UnsafePointer<AudioStreamBasicDescription>) {
+private func pfTapPrepare(tap: MTAudioProcessingTap, maxFrames: CMItemCount, processingFormat: UnsafePointer<AudioStreamBasicDescription>) {
+ // The processing format arrives here (there is no formatChange callback in
+ // this API): remember whether samples are 32-bit float so the process
+ // callback can safely scale them.
  let box = sharedBoostBox
- box.isFloat = (format.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
- box.bitsPerChannel = format.pointee.mBitsPerChannel
+ box.isFloat = (processingFormat.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+ box.bitsPerChannel = processingFormat.pointee.mBitsPerChannel
 }
-private func pfTapPrepare(tap: MTAudioProcessingTap, maxFrames: CMItemCount, processingFormat: UnsafePointer<AudioStreamBasicDescription>) {}
+private func pfTapUnprepare(tap: MTAudioProcessingTap) {}
 private func pfTapProcess(tap: MTAudioProcessingTap, numberFrames: CMItemCount, flags: MTAudioProcessingTapFlags, bufferListInOut: UnsafeMutablePointer<AudioBufferList>, numberFramesOut: UnsafeMutablePointer<CMItemCount>, flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>) {
  var frameCount = numberFrames
  let status = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut, flagsOut, nil, &frameCount)
@@ -80,14 +83,7 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  private func main(_ f: @escaping () -> Void) { DispatchQueue.main.async(execute: f) }
  private func ensureBoostTap() -> MTAudioProcessingTap? {
   if let t = boostTap { return t }
-  var callbacks = MTAudioProcessingTapCallbacks()
-  callbacks.version = kMTAudioProcessingTapCallbacksVersion_0
-  callbacks.clientInfo = Unmanaged.passUnretained(boostBox).toOpaque()
-  callbacks.init = pfTapInit
-  callbacks.finalize = pfTapFinalize
-  callbacks.formatChange = pfTapFormatChange
-  callbacks.prepare = pfTapPrepare
-  callbacks.process = pfTapProcess
+  var callbacks = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0, clientInfo: Unmanaged.passUnretained(boostBox).toOpaque(), init: pfTapInit, finalize: pfTapFinalize, prepare: pfTapPrepare, unprepare: pfTapUnprepare, process: pfTapProcess)
   var tap: MTAudioProcessingTap?
   if MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) == noErr { boostTap = tap }
   return boostTap
