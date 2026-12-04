@@ -93,3 +93,15 @@ test('automatic transcription defers to playback and resumes on pause',()=>{
  assert.ok(source.includes("audio.addEventListener('ended',resumeDeferredScan)"),'episode end resumes the deferred scan');
  assert.ok(source.includes('function resumeDeferredScan()'),'the resume helper exists');
 });
+
+test('every automatic ad analysis stage defers to playback, not just transcription',()=>{
+ assert.ok(source.includes('function playbackBusy(id)'),'a shared playback check exists');
+ const scan=source.slice(source.indexOf('async function prepareAdScan'),source.indexOf('function toggleAdSkip'));
+ assert.ok(scan.includes("if(rec?.complete){if(playbackBusy(id)){adScanPending=true;"),'completed-record analysis defers while the episode plays');
+ const sem=source.slice(source.indexOf('async function analyzeSemantic'),source.indexOf('function corruptAdText'));
+ assert.ok(sem.includes('while(!job.cancelled&&playbackBusy(id))'),'the AI classifier holds during playback');
+ const uni=source.slice(source.indexOf('async function loadUniversalProfile'),source.indexOf('function rememberAudioAd'));
+ assert.ok(uni.includes('while(playbackBusy(id)&&universalTask===task)'),'acoustic profiling holds during playback');
+ const rep=source.slice(source.indexOf('async function repairTranscript'),source.indexOf('async function analyzeCompletedRecord'));
+ assert.ok(rep.includes('while(!job.cancelled&&playbackBusy(id))'),'transcript repair holds during playback');
+});

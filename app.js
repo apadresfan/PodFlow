@@ -590,6 +590,7 @@ drawTranscript(id,job.record)}
 job.record.complete=true;await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip)setAdRecord(id,job.record);checkOffline();transcriptStatus(id,'AI transcript complete. Review for accuracy.');toast('Transcript ready');
 }catch(err){if(S.current===id){adAnalysisStatus=job.cancelled?'Analysis cancelled':'Analysis failed: '+(err.message||err);adStatus()}transcriptStatus(id,job.cancelled?'Cancelled. Completed portions are saved.':'Transcription failed: '+(err.message||err)+'. Try a downloaded episode or a computer.');toast(job.cancelled?'Transcription cancelled':'Transcription could not finish')}finally{job.worker?.terminate();if(ctx)try{await ctx.close()}catch{}transcriptJob=null;if(job.record.complete&&S.current===id&&S.settings.adSkip)analyzeCompletedRecord(id,job.record);if(adPreflight===id)adPreflight=null;drawTranscript(id,job.record);adStatus();if(adScanPending){adScanPending=false;if(S.settings.adSkip)autoPrepareAds(S.current)}}}
 
+function playbackBusy(id){return S.current===id&&!!audio.src&&!audio.paused}
 function resumeDeferredScan(){if(adScanPending&&S.settings.adSkip&&S.current&&audio.paused){adScanPending=false;autoPrepareAds(S.current)}}
 let detailId=null;function jump(t){if(detailId&&detailId!==S.current)playEpisode(detailId,t);else if(audio.src)audio.currentTime=t}
 async function openDetails(id=S.current){let e=S.episodes[id];if(!e){toast('Choose an episode first');return}detailId=id;modal(`<h2>${esc(e.title)}</h2><div class="section">${sanitizedHTML(e.notes)||'<p class="muted">No show notes.</p>'}</div><h3>Chapters</h3><div id="chapters" class="section">${e.chapters?'Loading…':'No creator-provided JSON chapters.'}</div><h3>Transcript</h3><button onclick="openTranscript('${id}')">Open / Generate transcript</button><input placeholder="Search transcript" style="width:100%;margin:10px 0" oninput="document.querySelectorAll('#transcript > *').forEach(x=>x.hidden=!x.textContent.toLowerCase().includes(this.value.toLowerCase()))"><div id="transcript" class="transcript">${e.transcript?'Loading…':'No creator-provided transcript.'}</div>`);if(e.chapters)try{let j=JSON.parse(await fetchText(e.chapters));if(detailId===id&&$('chapters'))$('chapters').innerHTML=(j.chapters||[]).map(c=>`<button class="chapter" onclick="jump(${Number(c.startTime)||0})">${fmt(c.startTime)} • ${esc(c.title||'Chapter')}</button>`).join('')}catch{if($('chapters'))$('chapters').textContent='Chapters unavailable (network or CORS).'}if(e.transcript)try{let t=await fetchText(e.transcript);if(detailId!==id||!$('transcript'))return;let lines;try{let j=JSON.parse(t);lines=(j.segments||[]).map(x=>({t:Number(x.startTime??x.start)||0,text:x.body||x.text||''}))}catch{lines=t.replace(/\r/g,'').split(/\n\s*\n/).filter(Boolean).map(x=>{let m=x.match(/((?:\d+:)?\d+:\d+)[.,]\d+\s*-->/);return {t:m?seconds(m[1]):null,text:m?x.split('\n').filter(l=>!l.includes('-->')&&!/^\d+$/.test(l)).join(' '):x}})}$('transcript').innerHTML=lines.map(l=>l.t===null?`<p>${esc(l.text)}</p>`:`<button onclick="jump(${l.t})">${fmt(l.t)} • ${esc(l.text)}</button>`).join('')}catch{if($('transcript'))$('transcript').textContent='Transcript unavailable (network or CORS).'}}
@@ -1062,6 +1063,7 @@ async function analyzeSemantic(id,record){
  semanticStatus='Loading advertising language model…';adStatus();
  job.worker=new Worker('./ad-worker.js?v=2',{type:'module'});
  for(const w of todo){
+ while(!job.cancelled&&playbackBusy(id)){semanticStatus='AI classification paused while you listen — resumes on pause';adStatus();await new Promise(r=>setTimeout(r,2000))}
  if(job.cancelled||S.current!==id||!S.settings.adSkip||playbackAudioKey!==record.audioKey)break;
  const score=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('AI model timed out')),120000);const ok=v=>{clearTimeout(timer);resolve(v)};const fail=e=>{clearTimeout(timer);reject(e)};job.reject=fail;job.worker.onmessage=({data})=>{if(data.status){semanticStatus=data.status;adStatus()}else if(data.error)fail(Error(data.error));else if(Number.isFinite(data.score))ok(data.score);else fail(Error('Invalid classifier result'))};job.worker.onerror=e=>fail(Error(e.message||'Advertising model could not start'));job.worker.postMessage({text:w.text})});
  if(job.cancelled)break;
@@ -1131,6 +1133,7 @@ async function repairTranscript(id,record,force=false){
  const boundary=adBoundaryRepairChunks(record,adRanges);const chunks=[...new Set([...boundary,...transcriptRepairChunks(record)])].filter(t=>force||(record.repairRetryCounts?.[t]||0)<2||boundary.includes(t)&&!record.boundaryRepairAttempted?.includes(t));
  if(!chunks.length||transcriptJob||semanticJob)return false;
  const key=record.audioKey,job={id,record,cancelled:false};transcriptJob=job;let ctx;
+ while(!job.cancelled&&playbackBusy(id))await new Promise(r=>setTimeout(r,2000));
  try{
   transcriptStatus(id,'Repairing '+chunks.length+' damaged transcript sections…');
   const blob=await getBlob(id);if(!blob?.size||key!==String(S.downloads[id]?.date)+':'+blob.size)throw Error('Matching audio unavailable');
@@ -1138,6 +1141,7 @@ async function repairTranscript(id,record,force=false){
   job.worker=new Worker('./transcribe-worker.js?v=16',{type:'module'});
   record.repairAttempts??=[];record.repairSuccess??=[];record.repairRetryCounts??={};record.boundaryRepairAttempted??=[];
   for(const start of chunks){
+   while(!job.cancelled&&playbackBusy(id))await new Promise(r=>setTimeout(r,2000));
    if(job.cancelled||S.current!==id||key!==playbackAudioKey||!S.settings.adSkip)break;
    const end=Math.min(decoded.duration,start+15);let replacements=[];
    const step=boundary.includes(start)?5:record.repairAttempts.includes(start)?5:7.5;
@@ -1292,7 +1296,7 @@ async function loadUniversalProfile(id,record,decoded=null){
  task.promise=(async()=>{let ctx;try{
  universalStatus='Reading acoustic profile…';adStatus();
  let profile=await getBlob('acoustic:'+id);
- if(profile?.audioKey!==key||profile?.version!==2||!profile?.fine?.length){if(!decoded){const blob=await getBlob(id);if(!blob?.size)throw Error('Matching audio unavailable');const AC=window.AudioContext||window.webkitAudioContext;ctx=new AC({sampleRate:16000});decoded=await ctx.decodeAudioData(await blob.arrayBuffer())}profile={...PodFlowUniversal.acousticProfile(decoded),audioKey:key,id};await putBlob('acoustic:'+id,profile)}
+ if(profile?.audioKey!==key||profile?.version!==2||!profile?.fine?.length){while(playbackBusy(id)&&universalTask===task)await new Promise(r=>setTimeout(r,2000));if(S.current!==id||playbackAudioKey!==key||universalTask!==task)return;if(!decoded){const blob=await getBlob(id);if(!blob?.size)throw Error('Matching audio unavailable');const AC=window.AudioContext||window.webkitAudioContext;ctx=new AC({sampleRate:16000});decoded=await ctx.decodeAudioData(await blob.arrayBuffer())}profile={...PodFlowUniversal.acousticProfile(decoded),audioKey:key,id};await putBlob('acoustic:'+id,profile)}
  if(S.current!==id||playbackAudioKey!==key||universalTask!==task)return;
  universalProfile=profile;universalMatches=PodFlowUniversal.fingerprints(profile,(S.audioAdLibrary||[]).filter(x=>x.audioKey!==key));universalStatus='Acoustic analysis complete · 100ms boundary profile · '+universalMatches.length+' recurring matches';
  if(S.settings.adSkip)setAdRecord(id,adRecord||record);
@@ -1313,7 +1317,7 @@ function setAdRecord(id,record){if(id!==S.current)return;adEpisode=id;adRecord=r
 async function prepareAdScan(id=S.current,force=false){if(!S.settings.adSkip||!id||!S.episodes[id])return;if(!playbackAudioKey){adGeneration++;adEpisode=id;adRecord=null;adRanges=[];adCandidates=[];adProgress=0;adAnalysisStatus='Waiting for matching audio — tap Prepare matching audio and analyze';syncNativeCommercials();adStatus();drawSmartTimeline();return;}const token=++adGeneration;adEpisode=id;adRecord=null;adProgress=0;adRanges=manualRanges(id);adAnalysisStatus='Checking actual audio transcript…';adStatus();let rec=transcriptJob?.id===id?transcriptJob.record:await storedTranscript(id);if(token!==adGeneration||S.current!==id||!S.settings.adSkip)return;
 if(rec?.source!=='AI-generated'||rec.audioKey!==playbackAudioKey)rec=null;// Matching recording identity is authoritative; feed/player duration estimates can differ.
 if(force&&transcriptJob?.id!==id)rec=null;if(rec?.complete&&new Set((rec.lines||[]).filter(l=>l.t!=null).map(l=>l.t)).size<2)rec=null;
-loadMetadataAds(id);setAdRecord(id,rec);if(rec?.complete){await analyzeCompletedRecord(id,rec)}else if(navigator.onLine!==false||S.downloads[id]){adAnalysisStatus='Analyzing actual audio…';if(!transcriptJob)await generateTranscript(id,true,rec);else if(transcriptJob.id!==id)adScanPending=true}else if(!rec?.complete)adAnalysisStatus='Offline — audio or speech model required';adStatus()}
+loadMetadataAds(id);setAdRecord(id,rec);if(rec?.complete){if(playbackBusy(id)){adScanPending=true;adAnalysisStatus='Ad analysis waits for a pause in playback, so listening is never interrupted.';adStatus()}else await analyzeCompletedRecord(id,rec)}else if(navigator.onLine!==false||S.downloads[id]){adAnalysisStatus='Analyzing actual audio…';if(!transcriptJob)await generateTranscript(id,true,rec);else if(transcriptJob.id!==id)adScanPending=true}else if(!rec?.complete)adAnalysisStatus='Offline — audio or speech model required';adStatus()}
 function toggleAdSkip(){S.settings.adSkip=!S.settings.adSkip;save();adGeneration++;adBypass=null;if(S.settings.adSkip){toast('AI-assisted commercial skipping enabled.');autoPrepareAds(S.current)}else{clearAdDownloadRetry();stopSemantic();adRanges=[];syncNativeCommercials();adStatus();toast('Commercial skipping disabled.')}render()}
 // Bounded history stored with the episode and the specific audio recording.
 function logCommercialSeek(engine,status,start,end,from,landed=null){
