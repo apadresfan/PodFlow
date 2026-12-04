@@ -232,3 +232,37 @@ test('smart rewind wiring: positions carry a timestamp, cold resume rewinds, exp
  assert.ok(pe.includes('pauseStamp=null'),'a fresh load clears the pause stamp');
  assert.ok(source.includes("setSetting('smartRewind'"),'Settings has the Smart rewind toggle');
 });
+
+test('encodeWav writes a valid 16-bit PCM WAV for the clip samples',async()=>{
+ const c=vm.createContext({Blob});
+ vm.runInContext(source.slice(source.indexOf('function encodeWav'),source.indexOf('function followTranscript')),c);
+ const blob=c.encodeWav(new Float32Array([0,0.5,-0.5,1,-1]),16000);
+ assert.equal(blob.size,44+10,'header plus two bytes per sample');
+ const buf=Buffer.from(await blob.arrayBuffer());
+ assert.equal(buf.toString('ascii',0,4),'RIFF');
+ assert.equal(buf.readUInt32LE(4),36+10,'RIFF chunk size covers header and data');
+ assert.equal(buf.toString('ascii',8,12),'WAVE');
+ assert.equal(buf.readUInt32LE(24),16000,'sample rate recorded');
+ assert.equal(buf.readUInt16LE(34),16,'16-bit samples');
+ assert.equal(buf.readInt16LE(44),0);
+ assert.equal(buf.readInt16LE(46),16383,'+0.5 lands at half scale');
+ assert.equal(buf.readInt16LE(48),-16384,'-0.5 lands at negative half scale');
+ assert.equal(buf.readInt16LE(50),32767,'+1 clamps at full scale');
+});
+test('clipRange includes the last line whole and caps clips at five minutes',()=>{
+ const c=vm.createContext({Blob,audio:{addEventListener(){}}});
+ vm.runInContext(source.slice(source.indexOf('function encodeWav'),source.indexOf('function followTranscript')),c);
+ const lines=[{t:100},{t:130},{t:165},{t:200}];
+ const r=c.clipRange(lines,100,165);
+ assert.equal(r.start,100);
+ assert.equal(r.end,200,'the end is the next line start, so the tapped end line is included whole');
+ assert.equal(c.lineEndTime(lines,200),210,'the final line gets a ten second tail');
+ const big=c.clipRange([{t:0},{t:400},{t:800}],0,400);
+ assert.equal(big.dur,300,'clips cap at five minutes');
+ assert.equal(c.clipRange(lines,NaN,100),null,'bad input makes no clip');
+});
+test('clip UI wiring: transcript lines route taps and the tools offer clip mode',()=>{
+ assert.ok(source.includes('id="txClipBar"'),'the transcript view has a clip bar');
+ assert.ok(source.includes('onclick="transcriptLineTap('),'line taps route through the clip-aware dispatcher');
+ assert.ok(source.includes('function shareClip('),'the clip share path exists');
+});

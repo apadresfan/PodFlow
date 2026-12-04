@@ -675,9 +675,81 @@ function repairTranscriptText(text,dict){
 }
 function parseTranscript(raw){try{const j=JSON.parse(raw);const arr=Array.isArray(j)?j:j.segments||j.chunks||[];return arr.map(x=>({t:Number(x.startTime??x.start??x.timestamp?.[0])||0,text:String(x.body||x.text||'')})).filter(x=>x.text)}catch{return raw.replace(/\r/g,'').replace(/^WEBVTT[^\n]*\n/,'').split(/\n\s*\n/).filter(x=>x.trim()).map(x=>{const lines=x.split('\n'),i=lines.findIndex(l=>l.includes('-->'));return i<0?{t:null,text:x.trim()}:{t:seconds(lines[i].split('-->')[0].trim().replace(',','.')),text:lines.slice(i+1).join(' ').replace(/<[^>]*>/g,'')}}).filter(x=>x.text)}}
 function transcriptStatus(id,msg){if(transcriptView===id&&$('txStatus'))$('txStatus').textContent=msg;if(S.current===id&&transcriptJob?.id===id){adAnalysisStatus=msg;adStatus()}}
+// Transcript clips: pick a start and end line, preview the span, and share
+// the actual audio — cut on-device from the downloaded episode file and
+// encoded as 16-bit PCM WAV (about 2 MB per minute of speech).
+function encodeWav(samples,rate){
+ const n=samples.length,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
+ const wstr=(o,txt)=>{for(let i=0;i<txt.length;i++)v.setUint8(o+i,txt.charCodeAt(i))};
+ wstr(0,'RIFF');v.setUint32(4,36+n*2,true);wstr(8,'WAVE');wstr(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);wstr(36,'data');v.setUint32(40,n*2,true);
+ for(let i=0;i<n;i++){const x=Math.max(-1,Math.min(1,samples[i]));v.setInt16(44+i*2,x<0?x*32768:x*32767,true)}
+ return new Blob([buf],{type:'audio/wav'});
+}
+function lineEndTime(lines,t){
+ const ts=(lines||[]).filter(l=>Number.isFinite(l.t)).map(l=>l.t).sort((a,b)=>a-b);
+ for(const x of ts)if(x>t+0.001)return x;
+ return t+10;
+}
+function clipRange(lines,aLine,bLine){
+ if(!Number.isFinite(aLine)||!Number.isFinite(bLine))return null;
+ const start=Math.min(aLine,bLine);let end=lineEndTime(lines,Math.max(aLine,bLine));
+ if(end-start>300)end=start+300;
+ return {start,end,dur:end-start};
+}
+let clipMode=false,clipSel=null,clipPreviewEnd=null,txRecordLines=[];
+function redrawTx(){drawTranscript(transcriptView,{lines:txRecordLines})}
+function transcriptLineTap(t){if(clipMode)clipTap(t);else playTranscriptTime(t)}
+function clipTap(t){
+ if(!clipSel||clipSel.id!==transcriptView)clipSel={id:transcriptView,a:t,b:t};
+ else if(t<clipSel.a)clipSel.a=t;
+ else clipSel.b=t;
+ renderClipBar();redrawTx();
+}
+function toggleClipMode(){
+ clipMode=!clipMode;
+ if(!clipMode){clipSel=null;clipPreviewEnd=null}
+ const q=$('txSearch');if(clipMode&&q&&q.value)q.value='';
+ const b=$('txClipBtn');if(b)b.textContent=clipMode?'\u2702 Clip mode: on':'\u2702 Make a clip';
+ renderClipBar();refreshTranscriptView();
+}
+function renderClipBar(){
+ const bar=$('txClipBar');if(!bar)return;
+ if(!clipMode){bar.hidden=true;bar.innerHTML='';return}
+ bar.hidden=false;const id=transcriptView;
+ if(!clipSel||clipSel.id!==id){bar.innerHTML='<p class="muted">Tap a line for the start of the clip, then another line for the end.</p>';return}
+ const r=clipRange(txRecordLines,clipSel.a,clipSel.b);if(!r)return;
+ const downloaded=!!S.downloads[id];
+ bar.innerHTML='<p><strong>Clip '+fmt(r.start)+' \u2013 '+fmt(r.end)+'</strong> <span class="muted">('+Math.round(r.dur)+'s)</span></p><div class="toolbar"><button onclick="previewClip()">\u25b6 Preview</button>'+(downloaded?'<button class="primary" onclick="shareClip()">Share clip</button>':'<button class="primary" onclick="closeModal();downloadEpisode(\''+id+'\')">Download episode to clip</button>')+'<button onclick="clipSel=null;renderClipBar();redrawTx()">Clear</button></div>'+(downloaded?'':'<p class="muted">Audio clips are cut from the downloaded episode file, so this episode needs to be on the phone first.</p>');
+}
+function previewClip(){
+ const r=clipSel&&clipSel.id===transcriptView?clipRange(txRecordLines,clipSel.a,clipSel.b):null;if(!r)return;
+ clipPreviewEnd=r.end;
+ if(transcriptView===S.current&&audio.src){audio.currentTime=r.start;audio.play().catch(()=>{})}
+ else playEpisode(transcriptView,r.start);
+}
+async function shareClip(){
+ const id=transcriptView;const r=clipSel&&clipSel.id===id?clipRange(txRecordLines,clipSel.a,clipSel.b):null;if(!r)return;
+ let ctx;
+ try{
+  toast('Preparing clip\u2026');
+  const blob=await getBlob(id);if(!blob?.size){toast('Download the episode first \u2014 the clip is cut from the local file.');return}
+  const AC=window.AudioContext||window.webkitAudioContext;ctx=new AC({sampleRate:16000});
+  const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());
+  const rate=decoded.sampleRate,n=Math.max(0,Math.floor((r.end-r.start)*rate)),samples=new Float32Array(n);
+  const chs=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));
+  const off=Math.floor(r.start*rate);
+  for(let i=0;i<n;i++){const pos=off+i;let v=0;for(const ch of chs)v+=ch[Math.min(pos,ch.length-1)]/chs.length;samples[i]=v}
+  const wav=encodeWav(samples,rate);
+  const fname=((S.episodes[id]?.title||'PodFlow clip').replace(/[^\w\- ]+/g,'').trim().slice(0,60)||'PodFlow clip')+' clip '+Math.round(r.start)+'s-'+Math.round(r.end)+'s.wav';
+  const file=typeof File!=='undefined'?new File([wav],fname,{type:'audio/wav'}):null;
+  if(file&&navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:fname});toast('Clip shared')}
+  else{const u=URL.createObjectURL(wav);const a=document.createElement('a');a.href=u;a.download=fname;a.click();setTimeout(()=>URL.revokeObjectURL(u),4000);toast('Clip downloaded')}
+ }catch(err){if(err?.name!=='AbortError')toast('Could not make the clip: '+(err.message||err))}
+ finally{if(ctx)try{await ctx.close()}catch{}}
+}
 function followTranscript(){const box=$('txLines');if(!box||!$('modal').open||$('modal').dataset.kind!=='transcript')return;const current=transcriptView===S.current;$('txPlay').textContent=current&&!audio.paused?'Ⅱ':'▶';$('txPlay').setAttribute('aria-label',current&&!audio.paused?'Pause':'Play');$('txClock').textContent=fmt(current?audio.currentTime:0);$('txSeek').max=current&&Number.isFinite(audio.duration)?audio.duration:S.episodes[transcriptView]?.length||100;$('txSeek').value=current?audio.currentTime:0;if(!current||!transcriptFollow||$('txSearch').value)return;if(audio.seeking)return;const time=audio.currentTime,rows=Array.from(box.querySelectorAll('[data-time]'));let active=null;for(const row of rows){if(Number(row.dataset.time)<=time)active=row;else break}if(active&&transcriptJob?.id===transcriptView&&time-Number(active.dataset.time)>18)active=null;if(active!==transcriptActive){transcriptActive?.classList.remove('tx-active');transcriptActive=active;if(active){active.classList.add('tx-active');const y=box.scrollTop+active.getBoundingClientRect().top-box.getBoundingClientRect().top-(box.clientHeight-active.offsetHeight)*.4;box.scrollTo({top:Math.max(0,y),behavior:Math.abs((followTranscript.lastTime??time)-time)>3?'auto':'smooth'})}}followTranscript.lastTime=time}
-function drawTranscript(id,record){if(transcriptView!==id||!$('txLines'))return;const q=$('txSearch').value.toLowerCase(),box=$('txLines'),previous=box.scrollTop;box.innerHTML=(record?.lines||[]).filter(l=>l.text.toLowerCase().includes(q)).map(l=>l.t===null?'<p>'+esc(l.text)+'</p>':'<button class="chapter" data-time="'+Number(l.t)+'" onclick="playTranscriptTime('+Number(l.t)+')"><small>'+fmt(l.t)+'</small> '+esc(l.text)+'</button>').join('')||'<p class="muted">No matching transcript text.</p>';$('txExport').disabled=!record?.lines?.length;$('txGenerate').disabled=!!transcriptJob;$('txCancel').hidden=transcriptJob?.id!==id;transcriptActive=null;if(!transcriptFollow||q)box.scrollTop=previous;followTranscript()}
-async function openTranscript(id=S.current){if(!S.episodes[id]){toast('Choose an episode first');return}transcriptView=id;transcriptFollow=true;modal(`<div class="tx-header"><div><span class="tx-kicker">LIVE TRANSCRIPT</span><h2>${esc(S.episodes[id].title)}</h2></div></div><div class="tx-bar"><button id="txFollow" aria-pressed="true" onclick="toggleTranscriptFollow()">✓ Follow playback</button><button onclick="toggleTranscriptTools()">⋯</button></div><div id="txTools" hidden><div class="toolbar"><button id="txGenerate" onclick="generateTranscript(transcriptView)">Generate transcript</button><button id="txCancel" hidden onclick="cancelTranscript()">Cancel transcription</button><button id="txExport" disabled onclick="exportTranscript(transcriptView)">Export text</button></div><input id="txSearch" placeholder="Search transcript" oninput="refreshTranscriptView()"></div><p id="txStatus" role="status">Looking for transcript…</p><div class="transcript" id="txLines" aria-label="Episode transcript"></div><div class="tx-footer"><input id="txSeek" type="range" aria-label="Playback position" min="0" max="100" step="0.1" oninput="if(transcriptView===S.current&&audio.src)audio.currentTime=Number(this.value)"><div class="tx-controls"><button onclick="if(transcriptView===S.current)skip(-1)" aria-label="Skip backward">↶ ${S.settings.back}</button><button id="txPlay" class="primary" aria-label="Play" onclick="if(transcriptView===S.current)togglePlay();else playEpisode(transcriptView)">▶</button><button onclick="if(transcriptView===S.current)skip(1)" aria-label="Skip forward">${S.settings.forward} ↷</button><span id="txClock">0:00</span></div></div>`);$('modal').dataset.kind='transcript';let rec=await storedTranscript(id);if(transcriptView!==id||!$('txLines'))return;if(id===S.current&&playbackAudioKey&&rec?.audioKey!==playbackAudioKey)rec=null;if(!rec&&!(id===S.current&&playbackAudioKey)&&S.episodes[id].transcript&&navigator.onLine!==false){try{const lines=parseTranscript(await fetchText(S.episodes[id].transcript));if(lines.some(l=>l.t!==null&&Number.isFinite(l.t))&&new Set(lines.map(l=>l.t)).size>1){rec={lines,source:'Publisher',complete:true};await putBlob(transcriptKey(id),rec)}}catch{}}if(transcriptJob?.id===id)rec=transcriptJob.record||rec;drawTranscript(id,rec);transcriptStatus(id,transcriptJob?.id===id?'Transcription running…':rec?rec.source+(rec.complete?' transcript':' — partial transcript'):'Preparing automatic transcription…');if(!rec?.complete&&!transcriptJob&&transcriptView===id&&$('txLines')&&$('modal').open){if(navigator.onLine===false){transcriptStatus(id,rec?'Saved partial transcript — reconnect to generate more.':'No saved transcript. Reconnect to generate one.')}else generateTranscript(id,true,rec)}}
+function drawTranscript(id,record){if(transcriptView!==id||!$('txLines'))return;txRecordLines=record?.lines||[];const cr=clipSel&&clipSel.id===id?clipRange(txRecordLines,clipSel.a,clipSel.b):null;const q=$('txSearch').value.toLowerCase(),box=$('txLines'),previous=box.scrollTop;box.innerHTML=(record?.lines||[]).filter(l=>l.text.toLowerCase().includes(q)).map(l=>l.t===null?'<p>'+esc(l.text)+'</p>':'<button class="chapter'+(cr&&Number(l.t)>=cr.start&&Number(l.t)<cr.end?' tx-clip':'')+'" data-time="'+Number(l.t)+'" onclick="transcriptLineTap('+Number(l.t)+')"><small>'+fmt(l.t)+'</small> '+esc(l.text)+'</button>').join('')||'<p class="muted">No matching transcript text.</p>';$('txExport').disabled=!record?.lines?.length;$('txGenerate').disabled=!!transcriptJob;$('txCancel').hidden=transcriptJob?.id!==id;transcriptActive=null;if(!transcriptFollow||q)box.scrollTop=previous;followTranscript()}
+async function openTranscript(id=S.current){if(!S.episodes[id]){toast('Choose an episode first');return}transcriptView=id;transcriptFollow=true;modal(`<div class="tx-header"><div><span class="tx-kicker">LIVE TRANSCRIPT</span><h2>${esc(S.episodes[id].title)}</h2></div></div><div class="tx-bar"><button id="txFollow" aria-pressed="true" onclick="toggleTranscriptFollow()">✓ Follow playback</button><button onclick="toggleTranscriptTools()">⋯</button></div><div id="txClipBar" hidden></div><div id="txTools" hidden><div class="toolbar"><button id="txGenerate" onclick="generateTranscript(transcriptView)">Generate transcript</button><button id="txCancel" hidden onclick="cancelTranscript()">Cancel transcription</button><button id="txClipBtn" onclick="toggleClipMode()">✂ Make a clip</button><button id="txExport" disabled onclick="exportTranscript(transcriptView)">Export text</button></div><input id="txSearch" placeholder="Search transcript" oninput="refreshTranscriptView()"></div><p id="txStatus" role="status">Looking for transcript…</p><div class="transcript" id="txLines" aria-label="Episode transcript"></div><div class="tx-footer"><input id="txSeek" type="range" aria-label="Playback position" min="0" max="100" step="0.1" oninput="if(transcriptView===S.current&&audio.src)audio.currentTime=Number(this.value)"><div class="tx-controls"><button onclick="if(transcriptView===S.current)skip(-1)" aria-label="Skip backward">↶ ${S.settings.back}</button><button id="txPlay" class="primary" aria-label="Play" onclick="if(transcriptView===S.current)togglePlay();else playEpisode(transcriptView)">▶</button><button onclick="if(transcriptView===S.current)skip(1)" aria-label="Skip forward">${S.settings.forward} ↷</button><span id="txClock">0:00</span></div></div>`);$('modal').dataset.kind='transcript';clipMode=false;clipSel=null;clipPreviewEnd=null;let rec=await storedTranscript(id);if(transcriptView!==id||!$('txLines'))return;if(id===S.current&&playbackAudioKey&&rec?.audioKey!==playbackAudioKey)rec=null;if(!rec&&!(id===S.current&&playbackAudioKey)&&S.episodes[id].transcript&&navigator.onLine!==false){try{const lines=parseTranscript(await fetchText(S.episodes[id].transcript));if(lines.some(l=>l.t!==null&&Number.isFinite(l.t))&&new Set(lines.map(l=>l.t)).size>1){rec={lines,source:'Publisher',complete:true};await putBlob(transcriptKey(id),rec)}}catch{}}if(transcriptJob?.id===id)rec=transcriptJob.record||rec;drawTranscript(id,rec);transcriptStatus(id,transcriptJob?.id===id?'Transcription running…':rec?rec.source+(rec.complete?' transcript':' — partial transcript'):'Preparing automatic transcription…');if(!rec?.complete&&!transcriptJob&&transcriptView===id&&$('txLines')&&$('modal').open){if(navigator.onLine===false){transcriptStatus(id,rec?'Saved partial transcript — reconnect to generate more.':'No saved transcript. Reconnect to generate one.')}else generateTranscript(id,true,rec)}}
 function toggleTranscriptFollow(){transcriptFollow=!transcriptFollow;$('txFollow').textContent=transcriptFollow?'✓ Follow playback':'Follow playback';$('txFollow').setAttribute('aria-pressed',String(transcriptFollow));transcriptActive?.classList.remove('tx-active');transcriptActive=null;followTranscript()}
 function toggleTranscriptTools(){$('txTools').hidden=!$('txTools').hidden;if($('txTools').hidden&&$('txSearch').value){$('txSearch').value='';refreshTranscriptView()}}
 async function refreshTranscriptView(){const id=transcriptView,rec=transcriptJob?.id===id?transcriptJob.record:await storedTranscript(id);drawTranscript(id,rec)}
@@ -749,6 +821,8 @@ function smartRewindSeconds(pauseSec){
 let pauseStamp=null;
 audio.addEventListener('pause',()=>{if(S.current&&audio.src&&!audio.ended&&Number.isFinite(audio.currentTime)&&(!Number.isFinite(audio.duration)||audio.currentTime<audio.duration))pauseStamp={id:S.current,at:Date.now(),pos:audio.currentTime}});
 audio.addEventListener('play',()=>{const stamp=pauseStamp;pauseStamp=null;if(!stamp||S.settings.smartRewind===false||stamp.id!==S.current||!audio.src)return;if(Math.abs((audio.currentTime||0)-stamp.pos)>2)return;const back=smartRewindSeconds((Date.now()-stamp.at)/1000);if(back<=0)return;const dest=Math.max(0,audio.currentTime-back);if(dest<audio.currentTime){audio.currentTime=dest;toast('Rewound '+back+'s to catch you up')}});
+audio.addEventListener('timeupdate',()=>{if(clipPreviewEnd!=null&&audio.currentTime>=clipPreviewEnd){clipPreviewEnd=null;audio.pause()}});
+audio.addEventListener('seeking',()=>{clipPreviewEnd=null});
 function resumeDeferredScan(){if(adScanPending&&S.settings.adSkip&&S.current&&audio.paused){adScanPending=false;autoPrepareAds(S.current)}}
 let detailMentions=[];
 function mentionInitials(name){return String(name).split(/\s+/).map(w=>w[0]||'').slice(0,2).join('').toUpperCase()}
