@@ -10,21 +10,23 @@ private final class BoostBox {
  var isFloat = false
  var bitsPerChannel: UInt32 = 0
 }
-private func pfTapInit(tap: MTAudioProcessingTap, clientInfo: UnsafeMutableRawPointer?, storageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
- storageOut.pointee = clientInfo
-}
+// One box for the whole app: the tap callbacks read it directly, so no tap
+// storage or client-info retrieval is needed on the render thread.
+private let sharedBoostBox = BoostBox()
+private func pfTapInit(tap: MTAudioProcessingTap, clientInfo: UnsafeMutableRawPointer?, storageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {}
 private func pfTapFinalize(tap: MTAudioProcessingTap) {}
 private func pfTapFormatChange(tap: MTAudioProcessingTap, format: UnsafePointer<AudioStreamBasicDescription>) {
- let box = Unmanaged<BoostBox>.fromOpaque(MTAudioProcessingTapStorage(tap)).takeUnretainedValue()
+ let box = sharedBoostBox
  box.isFloat = (format.pointee.mFormatFlags & kAudioFormatFlagIsFloat) != 0
  box.bitsPerChannel = format.pointee.mBitsPerChannel
 }
+private func pfTapPrepare(tap: MTAudioProcessingTap, maxFrames: CMItemCount, processingFormat: UnsafePointer<AudioStreamBasicDescription>) {}
 private func pfTapProcess(tap: MTAudioProcessingTap, numberFrames: CMItemCount, flags: MTAudioProcessingTapFlags, bufferListInOut: UnsafeMutablePointer<AudioBufferList>, numberFramesOut: UnsafeMutablePointer<CMItemCount>, flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>) {
  var frameCount = numberFrames
  let status = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut, flagsOut, nil, &frameCount)
  numberFramesOut.pointee = frameCount
  guard status == noErr else { return }
- let box = Unmanaged<BoostBox>.fromOpaque(MTAudioProcessingTapStorage(tap)).takeUnretainedValue()
+ let box = sharedBoostBox
  let g = box.gain
  if g == 1 || !box.isFloat || box.bitsPerChannel != 32 { return }
  for buffer in UnsafeMutableAudioBufferListPointer(bufferListInOut) {
@@ -64,7 +66,7 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  private var seeking = false
  private var skipEvents: [[String:Any]] = []
  private var boostDb: Double = 0
- private let boostBox = BoostBox()
+ private let boostBox: BoostBox = sharedBoostBox
  private var boostTap: MTAudioProcessingTap?
  private var commercialHistory: [[String:Any]] = []
  private var commercialSequence = 0
@@ -78,7 +80,14 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  private func main(_ f: @escaping () -> Void) { DispatchQueue.main.async(execute: f) }
  private func ensureBoostTap() -> MTAudioProcessingTap? {
   if let t = boostTap { return t }
-  var callbacks = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0, clientInfo: Unmanaged.passUnretained(boostBox).toOpaque(), init: pfTapInit, finalize: pfTapFinalize, formatChange: pfTapFormatChange, process: pfTapProcess)
+  var callbacks = MTAudioProcessingTapCallbacks()
+  callbacks.version = kMTAudioProcessingTapCallbacksVersion_0
+  callbacks.clientInfo = Unmanaged.passUnretained(boostBox).toOpaque()
+  callbacks.init = pfTapInit
+  callbacks.finalize = pfTapFinalize
+  callbacks.formatChange = pfTapFormatChange
+  callbacks.prepare = pfTapPrepare
+  callbacks.process = pfTapProcess
   var tap: MTAudioProcessingTap?
   if MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap) == noErr { boostTap = tap }
   return boostTap
