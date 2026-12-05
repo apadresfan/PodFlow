@@ -294,3 +294,33 @@ test('the ad model is self-hosted: the ad worker loads locally and never remotel
  const t=fs.readFileSync(__dirname+'/../transcribe-worker.js','utf8');
  assert.ok(t.includes('env.allowRemoteModels=false'),'the speech worker is local-only too');
 });
+
+test('genChunkCovered: a 30s chunk needs both 15s halves, so old transcripts resume safely',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function genChunkCovered'),source.indexOf('async function generateTranscript')),c);
+ const rec={completedChunks:[0,15,30,1500]};
+ assert.equal(c.genChunkCovered(rec,0,30,1800),true,'both halves present: covered');
+ assert.equal(c.genChunkCovered(rec,30,30,1800),false,'second half (45) missing: NOT covered — the hole is re-transcribed, never skipped');
+ assert.equal(c.genChunkCovered(rec,60,30,1800),false,'nothing present: not covered');
+ assert.equal(c.genChunkCovered({completedChunks:[0]},0,30,1800),false,'first half only: not covered');
+ assert.equal(c.genChunkCovered({completedChunks:[1800]},1800,30,1810),true,'the final short window needs only its own marker');
+ assert.ok(source.includes('const chunkSize=30;'),'generation now transcribes in 30-second chunks');
+ assert.ok(source.includes('!genChunkCovered(job.record,t,chunkSize,duration)'),'the pending list is coverage-aware');
+});
+
+test('analyzeCompletedRecord classifies ads BEFORE repair, and defers repair while an engine is busy',async()=>{
+ const slice=source.slice(source.indexOf('async function analyzeCompletedRecord'),source.indexOf('async function retryTranscriptRepair'));
+ const order=[];
+ const c=vm.createContext({S:{current:'ep',settings:{adSkip:true}},playbackAudioKey:'k',semanticJob:null,transcriptJob:null,adScanPending:false});
+ c.loadUniversalProfile=async()=>{order.push('profile')};
+ c.analyzeSemantic=()=>{order.push('semantic')};
+ c.repairTranscript=()=>{order.push('repair')};
+ vm.runInContext(slice,c);
+ await c.analyzeCompletedRecord('ep',{audioKey:'k'});
+ assert.deepEqual(order,['profile','semantic','repair'],'semantic analysis runs before repair — Skip Ads no longer waits behind the repair queue');
+ order.length=0;c.adScanPending=false;
+ c.analyzeSemantic=()=>{order.push('semantic');c.semanticJob={id:'ep'}};
+ await c.analyzeCompletedRecord('ep',{audioKey:'k'});
+ assert.deepEqual(order,['profile','semantic'],'repair does not start while the classifier is running');
+ assert.equal(c.adScanPending,true,'the deferred-scan path is armed to retry the pipeline later');
+});
