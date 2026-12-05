@@ -951,8 +951,9 @@ function ensureMention(it){
 function mentionGateOk(kind,name){return kind==='person'||kind==='place'||(kind==='unknown'&&String(name).includes(' '))}
 async function verifyCtxImages(data,name,ctxSurname,notes=[]){
  // For a name the app resolved by association, a photo counts only if
- // its source page is about the case: the page text must name both the
- // primary person and this person's surname, as plain words.
+ // its source page is about the case: the page — its text or its
+ // markup — must name both the primary person and this person's
+ // surname, as plain words.
  // Professional-profile pages of same-named strangers never mention the
  // primary. (The first version demanded a full name-pair scan of the
  // page and rejected everything, Diana Smith included.)
@@ -970,9 +971,14 @@ async function verifyCtxImages(data,name,ctxSurname,notes=[]){
   let host='';try{host=new URL(im.link).hostname.replace(/^www\./,'')}catch{}
   let html='';
   try{const r=await http.get({url:im.link,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'}});html=String(r.data||'')}catch{notes.push('a candidate’s page ('+host+') could not be loaded');continue}
-  const flat=html.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').toLowerCase();
+  // Read the markup, not just the visible text: on the pages that
+  // matter, the person's name often lives in the photo's own filename
+  // or caption attribute (…/uploads/2020/12/RheubanSchmidt.jpg on the
+  // show's episode page), and tag-stripping erased it — that page read
+  // as naming the primary only, and the real photo was rejected.
+  const flat=html.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').toLowerCase();
   if(flat.includes(sur)&&flat.includes(ctxLc)){notes.push('a candidate’s page ('+host+') names both the person and '+ctxSurname+' — verified');return {images:[im]}}
-  notes.push('a candidate’s page ('+host+') did not name both — rejected');
+  notes.push('a candidate’s page ('+host+') did not name both — rejected (missing: '+(!flat.includes(sur)?sur:ctxLc)+')');
  }
  return null;
 }

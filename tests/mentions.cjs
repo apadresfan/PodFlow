@@ -1062,3 +1062,23 @@ test('verification checks beyond the third candidate, case-linked first',async()
  assert.ok(d2&&d2.images[0].link.includes('copsey'),'the case-linked candidate verifies');
  assert.equal(notes2.filter(l=>l.includes('did not name both')).length,0,'and it was checked before the stranger');
 });
+
+test('verification reads the page markup, where photo filenames live',async()=>{
+ const c=vm.createContext({URL});
+ // Modeled on the show's real episode page: the surname exists ONLY
+ // inside the photo's own file path in an <img> tag; the visible text
+ // names the primary but never him.
+ const epPage='<html><body><p>The case of Misty Copsey, who vanished after the fair in Puyallup.</p>'
+  +'<img src="https://crimejunkiepodcast.com/wp-content/uploads/2020/12/RheubanSchmidt.jpg" title="Rheuban was 18 and a senior when Misty disappeared.">'
+  +'<p>Her mother has never stopped searching.</p></body></html>';
+ const stranger='<html><body><p>Ruben Schmidt, financial advisor. A page about an unrelated professional.</p></body></html>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('crimejunkiepodcast')?epPage:stranger})}}}};
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const notes=[];
+ const d=await c.verifyCtxImages({images:[
+  {src:'https://advisor.example/p.jpg',full:'https://advisor.example/p.jpg',link:'https://advisor.example/ruben-schmidt',title:'Ruben Schmidt',credit:'advisor.example'},
+  {src:'https://imgs.search.brave.com/t1',full:'https://crimejunkiepodcast.com/wp-content/uploads/2020/12/RheubanSchmidt.jpg',link:'https://crimejunkiepodcast.com/episodes/missing/',title:'',credit:'crimejunkiepodcast.com'},
+ ]},'Ruben Schmidt','Copsey',notes);
+ assert.ok(d&&/RheubanSchmidt\.jpg/.test(d.images[0].full),'a surname carried by the photo’s own filename now verifies');
+ assert.ok(notes.some(l=>l.includes('advisor.example')&&l.includes('missing: copsey')),'the rejection says which name was missing');
+});
