@@ -363,3 +363,42 @@ test('prepQueue transcribes waiting downloads in order, only while paused, and s
  assert.ok(source.includes("settingCheck('Auto-download & prepare new episodes','autoPrepare')"),'the Settings toggle is wired');
  assert.ok(source.includes('S.settings.autoPrepare&&newIds.length'),'refreshes auto-download new episodes when the setting is on');
 });
+
+test('nextPrepTarget mirrors Next episode: queue head first, then next in the show',()=>{
+ const c=vm.createContext({});
+ const ntStart=source.indexOf('function nextPrepTarget');
+ vm.runInContext(source.slice(ntStart,source.indexOf("audio.addEventListener('pause'",ntStart)),c);
+ c.S={current:'cur',queue:['q1','q2'],episodes:{
+   cur:{id:'cur',show:'sh',date:100,url:'https://x/cur'},
+   q1:{id:'q1',show:'other',date:50,url:'https://x/q1'},
+   q2:{id:'q2',show:'other',date:60,url:'https://x/q2'},
+   n1:{id:'n1',show:'sh',date:200,url:'https://x/n1'},
+   n2:{id:'n2',show:'sh',date:300,url:'https://x/n2'}},
+  downloads:{q2:{},n1:{},n2:{}},played:{n1:1}};
+ assert.equal(c.nextPrepTarget(),'q2','the first downloaded, unplayed queue entry wins (q1 is not downloaded)');
+ c.S.queue=[];
+ assert.equal(c.nextPrepTarget(),'n2','with an empty queue: next in the show, skipping the played n1');
+ c.S.played={n1:1,n2:1};
+ assert.equal(c.nextPrepTarget(),null,'nothing eligible: no target');
+});
+
+test('prepNextDuringPlayback prepares the next episode only while something is playing',async()=>{
+ const c=vm.createContext({audio:{src:'cur.mp3',paused:false,addEventListener(){}},transcriptJob:null,prepRunning:false,prepJobId:null,prepAnchorId:null});
+ const ntStart=source.indexOf('function nextPrepTarget');
+ vm.runInContext(source.slice(ntStart,source.indexOf("audio.addEventListener('pause'",ntStart)),c);
+ c.S={settings:{autoPrepare:true},current:'cur',queue:['nxt'],episodes:{cur:{id:'cur',show:'sh',date:1,url:'https://x/c'},nxt:{id:'nxt',show:'sh',date:2,url:'https://x/n'}},downloads:{nxt:{}},played:{}};
+ c.storedTranscript=async()=>null;
+ const calls=[];
+ c.generateTranscript=async id=>{calls.push(id)};
+ await c.prepNextDuringPlayback();
+ assert.deepEqual(calls,['nxt'],'the next episode is transcribed during playback');
+ assert.equal(c.prepAnchorId,null,'the anchor is released when the job ends');
+ c.audio={src:'cur.mp3',paused:true,addEventListener(){}};
+ await c.prepNextDuringPlayback();
+ assert.deepEqual(calls,['nxt'],'paused: the during-playback runner stays out (the idle queue owns that case)');
+ c.audio={src:'cur.mp3',paused:false,addEventListener(){}};
+ c.storedTranscript=async()=>({complete:true,source:'AI-generated'});
+ await c.prepNextDuringPlayback();
+ assert.deepEqual(calls,['nxt'],'an already-transcribed next episode is not redone');
+ assert.ok(source.includes('S.current!==prepAnchorId'),'resuming the same episode does not cancel its next-episode prep');
+});
