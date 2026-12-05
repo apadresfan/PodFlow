@@ -930,3 +930,20 @@ test('assocArticleImages reads a caption printed under the photo',()=>{
  const prof='<div class="image"><img src="https://cdn.example/advisor.jpg" alt=""></div><div class="caption">Rueben Schmidt, financial advisor.</div>';
  assert.equal(c.assocArticleImages(prof,'https://advisor.example/team','Ruben Schmidt','Copsey').length,0,'no case mention, no photo');
 });
+
+test('assocArticleImages recognizes the Rheuban Schmidt caption',()=>{
+ const c=vm.createContext({URL});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ assert.equal(c.nearName3('rheuban','ruben'),true,'three edits apart');
+ assert.equal(c.nearName('rheuban','ruben'),false,'beyond the one-edit rule that missed it');
+ // The News Tribune layout as inspected on the live page: the caption
+ // is loose text following the photo, spelling him "Rheuban Schmidt".
+ const tnt='<p>Four months after Misty Copsey disappeared, police took another look.</p>'
+  +'<img src="https://cdn.example/rheuban-2001.jpg" alt="">'
+  +'<p>Rheuban Schmidt, 2001 (Source: Pierce County Sheriff)</p>'
+  +'<p>He was still regarded as a person of interest in the Copsey investigation.</p>';
+ const got=c.assocArticleImages(tnt,'https://www.thenewstribune.com/news/special-reports/article.html','Ruben Schmidt','Copsey');
+ assert.equal(got.length,1,'his captioned photo is harvested under the fifth spelling');
+ assert.equal(got[0].src,'https://cdn.example/rheuban-2001.jpg');
+});

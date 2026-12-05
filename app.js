@@ -458,7 +458,13 @@ function assocArticleImages(html,pageUrl,name,primarySurname=''){
  // source-page verification proved too fragile on its own: news sites
  // bot-wall the fetches, and even Diana Smith lost her photos.)
  const first=name.split(' ')[0].toLowerCase(),sur=name.split(' ').pop().toLowerCase();
- const named=txt=>assocPairs(String(txt||'').replace(/<[^>]+>/g,' ')).some(pr=>nearName(pr.first.toLowerCase(),first)&&nearName(pr.sur,sur));
+ // The surname must match closely; the first name gets the wide
+ // three-edit tolerance because case sources invent spellings no
+ // transcript anticipates — the News Tribune's long case retrospective
+ // calls him "Rheuban Schmidt" throughout, caption included, which is
+ // three edits from the transcript's "Ruben". Inside an article already
+ // gated to the case, surname + loose first name cannot be a stranger.
+ const named=txt=>assocPairs(String(txt||'').replace(/<[^>]+>/g,' ')).some(pr=>(nearName(pr.first.toLowerCase(),first)||nearName3(pr.first.toLowerCase(),first))&&nearName(pr.sur,sur));
  // When the primary's surname is given, the article itself must be about
  // the case — a same-named stranger's captioned photo fails here even
  // though its caption names him.
@@ -492,7 +498,7 @@ function assocArticleImages(html,pageUrl,name,primarySurname=''){
   // than inside the figure or the alt text (the News Tribune page with
   // Ruben Schmidt's photo works this way), so the stretch of page
   // following the image counts as its caption too.
-  take(tag,named(alt)||named(ttl)||named(H.slice(m.index+tag.length,m.index+tag.length+700)));
+  take(tag,named(alt)||named(ttl)||named(H.slice(m.index+tag.length,m.index+tag.length+1200)));
   if(out.length>=4)break;
  }
  return out;
