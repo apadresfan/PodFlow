@@ -193,7 +193,7 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
   var start: Double?=nil
   var end: Double=0
   for run in result.text.runs{
-   let range: CMTimeRange?=run[SpeechTranscriber.AudioTimeRangeAttribute.self]
+   let range: CMTimeRange?=run.audioTimeRange
    if let range{
     let a: Double=range.start.seconds
     let b: Double=range.end.seconds
