@@ -947,3 +947,44 @@ test('assocArticleImages recognizes the Rheuban Schmidt caption',()=>{
  assert.equal(got.length,1,'his captioned photo is harvested under the fifth spelling');
  assert.equal(got[0].src,'https://cdn.example/rheuban-2001.jpg');
 });
+
+test('assocSweepLinks keeps listings that name only the surname',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const serp='<ul>'
+  +'<li class="b_algo"><h2><a href="https://www.thenewstribune.com/news/article.html">The Stolen Child</a></h2><p>Rheuban Schmidt, years later, still says he knows nothing.</p></li>'
+  +'<li class="b_algo"><h2><a href="https://advisor.example/team">Our team</a></h2><p>Meet the advisors in our Tacoma office.</p></li>'
+  +'</ul>';
+ const links=c.assocSweepLinks(serp,'Schmidt','Copsey');
+ assert.deepEqual(JSON.parse(JSON.stringify(links)),['https://www.thenewstribune.com/news/article.html'],'the Rheuban listing survives; the unrelated one does not');
+});
+
+test('assocArticleImages falls back to srcset for lazy-loaded photos',()=>{
+ const c=vm.createContext({URL});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const html='<p>Misty Copsey disappeared after the fair.</p>'
+  +'<img src="data:image/gif;base64,R0lGOD" srcset="https://cdn.example/rheuban-2001.jpg 600w, https://cdn.example/rheuban-big.jpg 1200w" alt="">'
+  +'<p>Rheuban Schmidt, 2001 (Source: Pierce County Sheriff)</p>';
+ const got=c.assocArticleImages(html,'https://www.thenewstribune.com/news/article.html','Ruben Schmidt','Copsey');
+ assert.equal(got.length,1);
+ assert.equal(got[0].src,'https://cdn.example/rheuban-2001.jpg');
+});
+
+test('the sweep traces each article it opens',async()=>{
+ const c=vm.createContext({URL});
+ c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+ c.fetch=async()=>({json:async()=>({results:[]})});
+ const serp='<ul><li class="b_algo"><h2><a href="https://news.example/story">The Stolen Child</a></h2><p>Rheuban Schmidt still says he knows nothing.</p></li></ul>';
+ const article='<p>Misty Copsey vanished in 1992.</p><img src="https://cdn.example/r.jpg" alt=""><p>Rheuban Schmidt, 2001 (Source: Pierce County Sheriff)</p>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?article:url.includes('bing.com/search')?serp:'<html></html>'})}}}};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const d=await c.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
+ assert.ok(d&&d.images[0].src==='https://cdn.example/r.jpg','the traced sweep lands the photo');
+ const dbg=vm.runInContext('photoDebug',c);
+ assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('news.example')&&l.includes('captioned photo found')),'the opened article is on the record');
+});

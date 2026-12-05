@@ -451,7 +451,7 @@ const ASSOC_FIRSTNAME_STOP=new Set(['sergeant','sheriff','officer','detective','
 // Links out of the result listings that talk about the first name AND the
 // main person — the articles worth opening when the listings themselves
 // never print the surname.
-function assocArticleImages(html,pageUrl,name,primarySurname=''){
+function assocArticleImages(html,pageUrl,name,primarySurname='',diag=null){
  // Photos embedded in a case article whose own alt text, title or figure
  // caption names this person are case-verified by construction: they sit
  // inside case coverage, labeled with the person's name. (Added after
@@ -470,14 +470,21 @@ function assocArticleImages(html,pageUrl,name,primarySurname=''){
  // though its caption names him.
  if(primarySurname){
   const flat=String(html||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').toLowerCase();
-  if(!flat.includes(primarySurname.toLowerCase()))return [];
+  if(!flat.includes(primarySurname.toLowerCase())){if(diag)diag.gated=true;return []}
  }
+ if(diag){diag.scanned=0;diag.closest=''}
  const out=[];const seen=new Set();
  const take=(tag,ok)=>{
+  if(diag)diag.scanned++;
   if(!ok)return;
-  const m=tag.match(/(?:data-src|src)\s*=\s*"([^"]+)"/i)||tag.match(/(?:data-src|src)\s*=\s*'([^']+)'/i);
-  if(!m)return;
-  let u='';try{u=new URL(m[1],pageUrl).href}catch{return}
+  let m=tag.match(/(?:data-src|src)\s*=\s*"([^"]+)"/i)||tag.match(/(?:data-src|src)\s*=\s*'([^']+)'/i);
+  let raw=m?.[1]||'';
+  if(!raw||raw.startsWith('data:')){
+   const ss=tag.match(/srcset\s*=\s*"([^"]+)"/i)||tag.match(/srcset\s*=\s*'([^']+)'/i);
+   raw=ss?ss[1].split(',')[0].trim().split(/\s+/)[0]:'';
+  }
+  if(!raw)return;
+  let u='';try{u=new URL(raw,pageUrl).href}catch{return}
   if(!u.startsWith('https://')||seen.has(u))return;
   if(/logo|icon|sprite|avatar|emoji|pixel|blank\.gif/i.test(u))return;
   seen.add(u);
@@ -498,8 +505,36 @@ function assocArticleImages(html,pageUrl,name,primarySurname=''){
   // than inside the figure or the alt text (the News Tribune page with
   // Ruben Schmidt's photo works this way), so the stretch of page
   // following the image counts as its caption too.
-  take(tag,named(alt)||named(ttl)||named(H.slice(m.index+tag.length,m.index+tag.length+1200)));
+  const win=H.slice(m.index+tag.length,m.index+tag.length+1200);
+  const ok=named(alt)||named(ttl)||named(win);
+  if(!ok&&diag&&!diag.closest){
+   const cand=[alt,ttl,win].map(x=>String(x||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim()).find(x=>x.toLowerCase().includes(sur));
+   if(cand)diag.closest=cand.slice(0,80);
+  }
+  take(tag,ok);
   if(out.length>=4)break;
+ }
+ return out;
+}
+function assocSweepLinks(html,surname,primarySurname){
+ // Link collection for the photo sweep: keep a result when its listing
+ // names the person's surname (any first-name spelling — "Rheuban" does
+ // not contain "ruben", so a first-name substring test discards exactly
+ // the articles that use a new spelling) or the primary's surname. The
+ // article gate and caption matcher do the precise work downstream.
+ const raw=String(html||'');
+ const parts=raw.split(/<li[^>]+class="[^"]*b_algo[^"]*"/i);
+ if(parts.length<2)return [];
+ const out=[];const sur=String(surname||'').toLowerCase(),pri=String(primarySurname||'').toLowerCase();
+ for(const chunk of parts.slice(1)){
+  const cut=chunk.search(/<\/li\s*>|<li[\s>]/i);
+  const seg=cut>0?chunk.slice(0,cut):chunk;
+  const text=seg.replace(/<[^>]+>/g,' ').toLowerCase();
+  if(!((sur&&text.includes(sur))||(pri&&text.includes(pri))))continue;
+  const m=seg.match(/<h2[^>]*>\s*<a[^>]+href="(https:[^"]+)"/i)||seg.match(/href="(https:[^"]+)"/i);
+  const u=m?.[1]?.replace(/&amp;/g,'&');
+  if(u&&!/bing\.com|microsoft\.com|msn\.com/.test(u))out.push(u);
+  if(out.length>=6)break;
  }
  return out;
 }
@@ -934,7 +969,7 @@ async function verifyCtxImages(data,name,ctxSurname,notes=[]){
  return null;
 }
 const sweepCache={};
-async function assocNewsSweep(name,ctxSurname){
+async function assocNewsSweep(name,ctxSurname,notes=[]){
  // For a resolved name: web-search the person together with the case,
  // open the articles, and harvest photos captioned with the person.
  // Newsrooms caption their photos; the transcript pages the name
@@ -942,28 +977,33 @@ async function assocNewsSweep(name,ctxSurname){
  // the harvest pool was podcast artwork, and context image searches
  // returned almost nothing).
  const key=name.toLowerCase();
- if(key in sweepCache)return sweepCache[key];
+ if(key in sweepCache){notes.push(...sweepCache[key].tr);return sweepCache[key].out}
  const http=window.Capacitor?.Plugins?.CapacitorHttp;
- let out=null;
+ let out=null;const tr=[];
  if(http){
   const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
+  const surname=name.split(' ').pop();
   try{
-   const first=name.split(' ')[0];
    const links=[];const seen=new Set();
    for(const q of ['"'+name+'" '+ctxSurname,'"'+name+'"']){
     const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
-    for(const u of assocArticleLinks(String(sr?.data||''),first,q.includes(ctxSurname)?ctxSurname:''))if(!seen.has(u)){seen.add(u);links.push(u)}
+    for(const u of assocSweepLinks(String(sr?.data||''),surname,ctxSurname))if(!seen.has(u)){seen.add(u);links.push(u)}
    }
-   for(const u of links.slice(0,6)){
+   tr.push('sweep: '+links.length+' article link(s) from the searches');
+   for(const u of links.slice(0,8)){
+    let host=u;try{host=new URL(u).hostname.replace(/^www\./,'')}catch{}
     try{
      const r=await http.get({url:u,headers});
-     const photos=assocArticleImages(String(r?.data||''),u,name,ctxSurname);
-     if(photos.length){out={images:photos};break}
-    }catch{}
+     const diag={};
+     const photos=assocArticleImages(String(r?.data||''),u,name,ctxSurname,diag);
+     if(photos.length){out={images:photos};tr.push(host+': captioned photo found');break}
+     tr.push(host+': '+(diag.gated?'page does not name '+ctxSurname:'scanned '+(diag.scanned||0)+' photo(s), no caption matched'+(diag.closest?' (closest: "'+diag.closest+'")':'')));
+    }catch{tr.push(host+': page could not be loaded')}
    }
-  }catch{}
+  }catch{tr.push('sweep: a search step failed')}
  }
- sweepCache[key]=out;
+ notes.push(...tr);
+ sweepCache[key]={out,tr};
  return out;
 }
 async function lookupMentionPhotos(name,kind,ctx=''){
@@ -982,7 +1022,7 @@ async function lookupMentionPhotos(name,kind,ctx=''){
   // advisor on 4.0.83, a researcher on 4.0.84) is worse than none, so
   // the plain passes below are NOT used for resolved names.
   const notes=[];
-  d=await assocNewsSweep(name,ctx);
+  d=await assocNewsSweep(name,ctx,notes);
   notes.push('news-article sweep: '+(d?d.images.length+' captioned photo(s) found':'nothing captioned'));
   const swept=!!d;
   if(!d){
