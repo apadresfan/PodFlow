@@ -487,3 +487,36 @@ test('Show notes renders the Mentioned section and drops the Key names line',()=
  assert.ok(source.includes('renderMentionList(id)'),'the details page builds the list');
  assert.ok(!source.includes('Key names:'),'the summary no longer duplicates names as a text line');
 });
+
+test('extractMentions splits people glued together with "and"',()=>{
+ const items=extractMentions([
+  {t:10,text:'He said Diana and Corey went to the fair that day.'},
+  {t:20,text:'Later, Diana and Corey were seen near the rides.'},
+  {t:30,text:'Corey Bober and I left before the fair closed.'},
+  {t:40,text:'Everyone agreed Corey Bober and I had left early.'},
+ ]);
+ const names=items.map(i=>i.name);
+ assert.ok(names.includes('Diana'),'Diana stands as her own mention');
+ const bober=items.find(i=>i.name==='Corey Bober');
+ assert.ok(bober,'the full name survives the split intact');
+ assert.deepEqual(bober.times,[10,20,30,40],'bare Corey mentions merge into Corey Bober, as designed');
+ assert.ok(!names.some(n=>n.includes(' and ')),'no glued names remain');
+});
+
+test('anchoredMentions folds a three-edit surname garble when the first name matches the title',()=>{
+ const prepSlice=source.slice(source.indexOf('async function prepareMentions'),source.indexOf('async function imageLookup'));
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(prepSlice,c);
+ const lines=[
+  {t:99,text:'Misty Kopsie was last seen at the Washington State Fair.'},
+  {t:150,text:'The search for Misty Kopsie continued through the night.'},
+  {t:200,text:'Her classmate Misty Smith was interviewed by police.'},
+ ];
+ const items=c.anchoredMentions(lines,'ep1');
+ const misty=items.find(i=>i.name==='Misty Copsey');
+ assert.ok(misty,'the garbled spelling anchors to the title name');
+ assert.deepEqual(JSON.parse(JSON.stringify(misty.times)),[99,150],'her mention times merge under the correct spelling');
+ assert.ok(items.some(i=>i.name==='Misty Smith'),'a different person with the same first name is not folded in');
+});

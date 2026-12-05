@@ -193,9 +193,82 @@ function nearName2(a,b){
  }
  return prev[b.length]<=2;
 }
+// Three-edit tolerance, same shape as nearName2. Used ONLY when the first
+// name already anchors the match: "Misty Kopsie" in a transcript vs "Misty
+// Copsey" in the title is three edits on the surname (k->c, i->e, e->y),
+// so the two-edit rule misses it by one letter.
+function nearName3(a,b){
+ if(a===b)return true;
+ if(a.length<4||b.length<4)return false;
+ let prev=Array.from({length:b.length+1},(_,j)=>j);
+ for(let i=1;i<=a.length;i++){
+  const cur=[i];
+  for(let j=1;j<=b.length;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+  prev=cur;
+ }
+ return prev[b.length]<=3;
+}
+// True when the first name matches under the one-edit rule and every word
+// is within three edits: the first name is the anchor, the surname may be
+// badly garbled. Used for title names and for the spelling-repair pass.
+function anchoredNameMatch(aw,bw){
+ if(aw.length!==bw.length||!aw.length)return false;
+ return nearName(aw[0],bw[0])&&aw.every((w,k)=>nearName3(w,bw[k]));
+}
+// Title-twin test: either every word is within two edits, or the first
+// name anchors a three-edit surname.
+function titleTwinMatch(aw,bw){
+ if(aw.length!==bw.length)return false;
+ return aw.every((w,k)=>nearName2(w,bw[k]))||anchoredNameMatch(aw,bw);
+}
+// Three-edit tolerance for a SURNAME, used only when the first name already
+// matches an authoritative spelling exactly: "Misty Kopsie" in a transcript
+// vs "Misty Copsey" in the episode title is a three-edit garble (k for c,
+// i for e, e for y) that the two-edit rule misses.
+function nearName3(a,b){
+ if(a===b)return true;
+ if(a.length<4||b.length<4)return false;
+ let prev=Array.from({length:b.length+1},(_,j)=>j);
+ for(let i=1;i<=a.length;i++){
+  const cur=[i];
+  for(let j=1;j<=b.length;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+  prev=cur;
+ }
+ return prev[b.length]<=3;
+}
+// Token-wise match against an authoritative name (episode title / show
+// notes): first names must be near-identical; when the first name is exact,
+// the surname may drift up to three edits — transcription garbles surnames
+// far more than first names. When the first name is itself garbled, the
+// surname tolerance stays at one edit, so a different person who merely
+// sounds similar (Kenya Moore vs Kenia Monge) is never folded in.
+function titleNameMatch(words,auth){
+ if(!words?.length||words.length!==auth?.length)return false;
+ const firstExact=words[0]===auth[0];
+ return words.every((w,k)=>{
+  if(k===0)return nearName(w,auth[k]);
+  if(k===words.length-1)return firstExact?nearName3(w,auth[k]):nearName(w,auth[k]);
+  return nearName2(w,auth[k]);
+ });
+}
 function extractMentions(lines){
  const found=new Map();
  const runRe=/[A-Z][A-Za-z'’.-]*(?:\s+(?:[A-Z][A-Za-z'’.-]*|of|the|de|and|for|&))*/g;
+ const noteMention=(words,sentenceStart,t,seen)=>{
+  while(words.length>1&&/^(of|the|de|and|for|&)$/i.test(words[words.length-1]))words.pop();
+  while(words.length>1&&MENTION_STOP.has(words[0].toLowerCase().replace(/[.']/g,'')))words.shift();
+  let name=words.join(' ').replace(/['’]s$/,'').replace(/[.,'-]+$/,'').trim();
+  if(name.length<3)return;
+  const parts=name.toLowerCase().split(/\s+/);
+  if(parts.every(w=>MENTION_STOP.has(w.replace(/[.']/g,''))))return;
+  if(words.some(w=>/^(it|that|there|here|what|let|i|we|you|they|he|she)'(s|m|re|ve|ll|d)$/i.test(w)||/^(don|can|won|isn|aren|didn|doesn|couldn|wouldn|shouldn|wasn|weren|haven|hasn)'t$/i.test(w)))return;
+  if(MENTION_PHRASES.has(name.toLowerCase()))return;
+  const key=name.toLowerCase();
+  if(seen.has(key))return;seen.add(key);
+  let e=found.get(key);
+  if(!e){e={name,key,times:[],count:0,mid:false};found.set(key,e)}
+  e.count++;e.times.push(t);if(!sentenceStart)e.mid=true;
+ };
  let prevEnds=true;
  for(const line of lines||[]){
   if(line?.t==null||!line?.text)continue;const t=Number(line.t);if(!Number.isFinite(t))continue;
@@ -209,20 +282,20 @@ function extractMentions(lines){
    for(const w of rawWords){cur.push(w);if(endsSentenceWord(w)){cur[cur.length-1]=w.replace(/['"’”)\]]*[.!?]+['"’”)\]]*$/,'');segs.push(cur);cur=[]}}
    if(cur.length)segs.push(cur);
    for(let si=0;si<segs.length;si++){
-   let words=segs[si];
-   while(words.length>1&&/^(of|the|de|and|for|&)$/i.test(words[words.length-1]))words.pop();
-   while(words.length>1&&MENTION_STOP.has(words[0].toLowerCase().replace(/[.']/g,'')))words.shift();
-   let name=words.join(' ').replace(/['’]s$/,'').replace(/[.,'-]+$/,'').trim();
-   if(name.length<3)continue;
-   const parts=name.toLowerCase().split(/\s+/);
-   if(parts.every(w=>MENTION_STOP.has(w.replace(/[.']/g,''))))continue;
-   if(words.some(w=>/^(it|that|there|here|what|let|i|we|you|they|he|she)'(s|m|re|ve|ll|d)$/i.test(w)||/^(don|can|won|isn|aren|didn|doesn|couldn|wouldn|shouldn|wasn|weren|haven|hasn)'t$/i.test(w)))continue;
-   if(MENTION_PHRASES.has(name.toLowerCase()))continue;
+   const words=segs[si];
    const sentenceStart=si>0?true:(m.index===0?prevEnds:/[.!?]\s$/.test(text.slice(0,m.index)));
-   const key=name.toLowerCase();
-   let e=found.get(key);
-   if(!e){e={name,key,times:[],count:0,mid:false};found.set(key,e)}
-   e.count++;e.times.push(t);if(!sentenceStart)e.mid=true;
+   const seen=new Set();
+   // A run can glue two people together ("Diana and Corey", "Corey Bober
+   // and I"): split on the joining "and" and record each side as its own
+   // mention. Sides after the first are mid-sentence by construction, and
+   // a side that is only a pronoun ("I") is filtered by the usual rules.
+   const andAt=[];words.forEach((w,i)=>{if(i>0&&i<words.length-1&&w.toLowerCase().replace(/[.,]+$/,'')==='and')andAt.push(i)});
+   if(andAt.length){
+    let prev=0;const sides=[];
+    for(const i of andAt){sides.push(words.slice(prev,i));prev=i+1}
+    sides.push(words.slice(prev));
+    sides.forEach((side,k)=>noteMention(side,k===0?sentenceStart:false,t,seen));
+   }else noteMention(words,sentenceStart,t,seen);
    }
   }
   prevEnds=/[.!?]['"’)]?\s*$/.test(text);
@@ -299,7 +372,7 @@ function anchoredMentions(lines,id){
  for(const tn of titleNames){
   const tks=tn.key.split(' ');
   let host=items.find(x=>x.key===tn.key)||null;
-  const twin=items.find(x=>x!==host&&x.name.includes(' ')&&x.key.split(' ').length===tks.length&&x.key.split(' ').every((w,k)=>nearName2(w,tks[k])));
+  const twin=items.find(x=>x!==host&&x.name.includes(' ')&&titleNameMatch(x.key.split(' '),tks));
   const bare=items.find(x=>x!==host&&x!==twin&&!x.name.includes(' ')&&nearName(x.key,tks[0]));
   if(twin||bare){
    if(!host){host={name:tn.name,key:tn.key,times:[]};items.push(host)}
@@ -677,7 +750,7 @@ function repairTranscriptText(text,dict){
   if(dict.some(c=>c.key===runKey))return run;
   for(const cand of dict){
    const cw=cand.key.split(' ');
-   if(cw.length===words.length&&words.every((w,i)=>nearName(clean(w),cw[i])))return cand.name+trail;
+   if(titleNameMatch(words.map(clean),cw))return cand.name+trail;
   }
   return run;
  });

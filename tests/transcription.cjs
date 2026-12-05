@@ -438,3 +438,11 @@ test('Apple Speech wiring: generateTranscript tries it first, Swift and facade e
  const build=fs.readFileSync(__dirname+'/../native/build-ios.command','utf8');
  assert.ok(build.includes('NSSpeechRecognitionUsageDescription'),'the build adds the speech-recognition usage description');
 });
+
+test('repairTranscriptText folds a three-edit surname when the first name is exact',()=>{
+ const c=loadHelpers();
+ const dict=[{name:'Misty Copsey',key:'misty copsey'}];
+ assert.equal(c.repairTranscriptText('Misty Kopsie was last seen at the fair.',dict),'Misty Copsey was last seen at the fair.');
+ assert.equal(c.repairTranscriptText('Misty Smith was also at the fair.',dict),'Misty Smith was also at the fair.','a genuinely different surname stays');
+ assert.equal(c.repairTranscriptText('Mosty Kopsie was last seen.',dict),'Mosty Kopsie was last seen.','when the first name is garbled too, the loose surname rule does not apply');
+});
