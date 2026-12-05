@@ -376,8 +376,8 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v2')||'{}')}catch{assocCache={}}
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v2',JSON.stringify(assocCache))}catch{}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v3')||'{}')}catch{assocCache={}}
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v3',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
@@ -449,8 +449,15 @@ async function resolveAssociations(items,id){
    full=null;
    try{
     const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
-    const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+primary+'" '+rep.name),headers});
-    full=assocCandidatesFromBlocks(assocResultBlocks(String(sr?.data||'')),rep.name,primary);
+    // One query shape does not fit every results page (Diana resolved on
+    // the quoted search in 4.0.79 testing; Ruben did not), so try a small
+    // ladder of phrasings, each judged by the same strict listing rules.
+    const queries=['"'+primary+'" '+rep.name,rep.name+' '+primary,rep.name+' '+primary.split(' ').pop()];
+    for(const q of queries){
+     const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
+     full=assocCandidatesFromBlocks(assocResultBlocks(String(sr?.data||'')),rep.name,primary);
+     if(full)break;
+    }
    }catch{}
    assocCache[cacheKey]=full;saveAssocCache();
   }
@@ -462,7 +469,7 @@ async function resolveAssociations(items,id){
  out.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return out;
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v7')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v8')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
 function mugshotHit(im){return MUGSHOT_RE.test(((im.title||'')+' '+(im.link||'')+' '+(im.full||'')).toLowerCase())}
 function otherNameIn(title,name){
@@ -470,8 +477,13 @@ function otherNameIn(title,name){
  const runs=String(title||'').match(/[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/g)||[];
  return runs.some(run=>{const rt=run.toLowerCase().split(/\s+/);return !rt.some(w=>mine.some(m=>nearName(w,m)))});
 }
-function rankMentionImages(images,name){
- const kept=images.filter(im=>!mugshotHit(im));
+function rankMentionImages(images,name,allowMug=false){
+ let kept=images.filter(im=>!mugshotHit(im));
+ // Last resort: when a person has no clean photo at all, a booking photo
+ // that names them and nobody else is better than no photo — it is often
+ // the only photo of a private person in a news story. A booking photo
+ // naming a DIFFERENT person stays rejected either way.
+ if(!kept.length&&allowMug)kept=images.filter(im=>mugshotHit(im)&&!otherNameIn(im.title,name));
  kept.sort((a,b)=>(otherNameIn(a.title,name)?1:0)-(otherNameIn(b.title,name)?1:0));
  return kept;
 }
@@ -534,26 +546,30 @@ function buildEpisodeInsights(record,breaks=[]){
  const names=extractMentions(lines).sort((a,b)=>((b.name.includes(' ')?1:0)-(a.name.includes(' ')?1:0))||(b.times.length-a.times.length)).filter(x=>x.name.includes(' ')||x.times.length>=5).slice(0,6).map(x=>x.name);
  return {key:record?.audioKey||'',chapters,bullets:bullets.map(b=>b.text),names,at:Date.now()};
 }
-async function imageLookup(name){
- const key=name.toLowerCase();
+async function imageLookup(name,allowMug=false){
+ const key=name.toLowerCase()+(allowMug?':mug':'');
  if(key in imgCache)return imgCache[key];
  let out=null;
  try{
   const u='https://api.openverse.org/v1/images/?page_size=8&license_type=all&q='+encodeURIComponent(name);
   const r=await fetch(u);const j=await r.json();
-  const tokens=key.split(/[^a-z0-9]+/).filter(w=>w.length>2);
-  const usable=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()})).filter(im=>!mugshotHit(im));
+  const tokens=name.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>2);
+  const all=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()}));
   const lastToken=tokens[tokens.length-1];
-  const scored=usable.map(x=>{const tt=x.title.toLowerCase().split(/[^a-z0-9]+/);return{x,all:tokens.every(w=>tt.includes(w)),last:lastToken?tt.includes(lastToken):true}}).filter(y=>y.last);
-  scored.sort((a,b)=>((otherNameIn(a.x.title,name)?1:0)-(otherNameIn(b.x.title,name)?1:0))||((b.all?1:0)-(a.all?1:0)));
-  const images=scored.map(y=>y.x).slice(0,8);
+  const pick=list=>{
+   const scored=list.map(x=>{const tt=x.title.toLowerCase().split(/[^a-z0-9]+/);return{x,all:tokens.every(w=>tt.includes(w)),last:lastToken?tt.includes(lastToken):true}}).filter(y=>y.last);
+   scored.sort((a,b)=>((otherNameIn(a.x.title,name)?1:0)-(otherNameIn(b.x.title,name)?1:0))||((b.all?1:0)-(a.all?1:0)));
+   return scored.map(y=>y.x).slice(0,8);
+  };
+  let images=pick(all.filter(im=>!mugshotHit(im)));
+  if(!images.length&&allowMug)images=pick(all.filter(im=>mugshotHit(im)&&!otherNameIn(im.title,name)));
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v7',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v8',JSON.stringify(imgCache))}catch{}
  return out;
 }
-async function bingImageLookup(name,loose=false){
+async function bingImageLookup(name,loose=false,allowMug=false){
  try{
   const http=window.Capacitor?.Plugins?.CapacitorHttp;
   if(!http)return null;
@@ -576,7 +592,6 @@ async function bingImageLookup(name,loose=false){
      const hay=(title+' '+pu).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
      if(!nameToks.every(nt=>hay.some(w=>nearName(w,nt))))continue;
     }
-    if(MUGSHOT_RE.test((title+' '+pu+' '+m).toLowerCase()))continue;
     let credit='Bing Images';try{credit=new URL(pu).hostname.replace(/^www\./,'')||credit}catch{}
     images.push({src:t,full:m,link:pu||m,title:title||name,credit});
     if(images.length>=8)break;
@@ -594,11 +609,11 @@ async function bingImageLookup(name,loose=false){
   if(!images.length&&loose){
    for(const h of htmls){const got=parse(h,false);if(got.length>images.length)images=got}
   }
-  if(images.length){const ranked=rankMentionImages(images,name);if(ranked.length)return{images:ranked}}
+  if(images.length){const ranked=rankMentionImages(images,name,allowMug);if(ranked.length)return{images:ranked}}
   return null;
  }catch{return null}
 }
-function newsPhotoFromHtml(html,pageUrl,name){
+function newsPhotoFromHtml(html,pageUrl,name,allowMug=false){
  try{
   const doc=String(html||'').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'");
   const meta=prop=>{const m=doc.match(new RegExp('<meta[^>]+(?:property|name)=["\']'+prop+'["\'][^>]+content=["\']([^"\']+)["\']','i'))||doc.match(new RegExp('<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']'+prop+'["\']','i'));return m?.[1]?.trim()||''};
@@ -611,13 +626,13 @@ function newsPhotoFromHtml(html,pageUrl,name){
   if(!img)return null;
   img=new URL(img,pageUrl).href;
   if(!/^https:/i.test(img))return null;
-  if(MUGSHOT_RE.test((title+' '+pageUrl+' '+img).toLowerCase()))return null;
+  if(!allowMug&&MUGSHOT_RE.test((title+' '+pageUrl+' '+img).toLowerCase()))return null;
   let credit='';try{credit=new URL(pageUrl).hostname.replace(/^www\./,'')}catch{}
   return {src:img,full:img,link:pageUrl,title,credit:credit||'News photo'};
  }catch{return null}
 }
-async function newsImageLookup(name){
- const cacheKey='news:'+name.toLowerCase();
+async function newsImageLookup(name,allowMug=false){
+ const cacheKey='news:'+name.toLowerCase()+(allowMug?':mug':'');
  if(cacheKey in imgCache)return imgCache[cacheKey];
  let out=null;
  try{
@@ -631,13 +646,13 @@ async function newsImageLookup(name){
    const images=[];
    for(const u of links){
     if(images.length>=2)break;
-    try{const r=await http.get({url:u,headers});const got=newsPhotoFromHtml(r?.data,u,name);if(got&&!images.some(x=>x.full===got.full))images.push(got)}catch{}
+    try{const r=await http.get({url:u,headers});const got=newsPhotoFromHtml(r?.data,u,name,allowMug);if(got&&!images.some(x=>x.full===got.full))images.push(got)}catch{}
    }
-   if(images.length){const ranked=rankMentionImages(images,name);if(ranked.length)out={images:ranked}}
+   if(images.length){const ranked=rankMentionImages(images,name,allowMug);if(ranked.length)out={images:ranked}}
   }
  }catch{}
  imgCache[cacheKey]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v7',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v8',JSON.stringify(imgCache))}catch{}
  return out;
 }
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
@@ -686,6 +701,12 @@ async function lookupMentionPhotos(name,kind){
  let d;
  if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name);if(!d)d=await newsImageLookup(name)}
  else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,false)}
+ if(!d){
+  // Nothing clean anywhere: run the chain once more allowing booking
+  // photos that name this person and nobody else (see rankMentionImages).
+  if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true,true);if(!d)d=await imageLookup(name,true);if(!d)d=await newsImageLookup(name,true)}
+  else{d=await imageLookup(name,true);if(!d)d=await bingImageLookup(name,false,true)}
+ }
  return d;
 }
 function updateMentionCard(){

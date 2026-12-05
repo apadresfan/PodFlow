@@ -605,3 +605,47 @@ test('resolveAssociations gives a heavily mentioned first name its full name',as
  assert.equal(ruben.via,'Ruben','the report can show where the full name came from');
  assert.ok(!out.some(i=>i.key==='ruben'),'the bare first name is replaced');
 });
+
+test('rankMentionImages uses a booking photo only as a last resort, and never another person’s',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ const clean={src:'a',full:'a',link:'https://news/1',title:'Ruben Schmidt in 1992'};
+ const ownMug={src:'b',full:'b',link:'https://news/2',title:'Ruben Schmidt mugshot'};
+ const otherMug={src:'c',full:'c',link:'https://news/3',title:'Ronald Roldan mugshot'};
+ assert.equal(c.rankMentionImages([ownMug],'Ruben Schmidt').length,0,'booking photos stay out by default');
+ assert.deepEqual(c.rankMentionImages([ownMug],'Ruben Schmidt',true).map(i=>i.src),['b'],'his own booking photo is the last resort');
+ assert.deepEqual(c.rankMentionImages([clean,ownMug],'Ruben Schmidt',true).map(i=>i.src),['a'],'a clean photo still wins outright');
+ assert.equal(c.rankMentionImages([otherMug],'Bethany Decker',true).length,0,'someone else’s booking photo is never used');
+});
+
+test('lookupMentionPhotos falls back to the person’s own booking photo when nothing else exists',async()=>{
+ const c=vm.createContext({});
+ c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+ c.fetch=async()=>({json:async()=>({results:[]})});
+ const obj=(murl,t,pu)=>`{"murl":"${murl}","turl":"${murl}?th=1","t":"${t}","purl":"${pu}"}`;
+ const imgHtml=obj('https://img.example/mug.jpg','Ruben Schmidt mugshot','https://news.example/ruben-story');
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('/images/')?imgHtml:'<html></html>'})}}}};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const d=await c.lookupMentionPhotos('Ruben Schmidt','unknown');
+ assert.ok(d&&d.images.length===1,'the booking photo comes through on the last-resort pass');
+ assert.ok(/mugshot/.test(d.images[0].title),'and it is the booking photo');
+});
+
+test('resolveAssociations tries another query phrasing when the first resolves nothing',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const junk='<ul><li class="b_algo"><p>Ruben Blades performs Misty with his orchestra.</p></li><li class="b_algo"><p>Ruben Blades tour dates announced for spring.</p></li></ul>';
+ const good='<ul><li class="b_algo"><h2>Ruben Schmidt questioned</h2><p>Ruben Schmidt was questioned in the Copsey case in Puyallup.</p></li><li class="b_algo"><h2>Where is Ruben Schmidt now?</h2><p>Misty Copsey vanished in 1992 and Ruben Schmidt lived nearby.</p></li><li class="b_algo"><h2>Photos</h2><p>Photos of Ruben Schmidt from the nineties.</p></li></ul>';
+ let calls=0;
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>{calls++;return{data:decodeURIComponent(url).includes('"Misty Copsey"')?junk:good}}}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ assert.ok(out.some(i=>i.name==='Ruben Schmidt'),'the second phrasing resolves him');
+ assert.ok(calls>=2,'more than one phrasing was tried');
+});
