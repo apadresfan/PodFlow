@@ -535,3 +535,56 @@ test('mention artwork shows the whole photo (contain) over a blurred fill',()=>{
  assert.ok(css.includes('.mention-art-img{')&&css.includes('object-fit:contain'),'the main photo fits whole inside the square — no cropping');
  assert.ok(css.includes('.mention-art-bg{')&&css.includes('blur('),'the backdrop is the same photo, blurred');
 });
+
+test('extractMentions keeps a possessive with the person, not the thing possessed',()=>{
+ const items=extractMentions([
+  {t:10,text:'He was working for Ruben’s Boss at the fair office that night.'},
+  {t:20,text:'She said Ruben’s Boss had sent him home early.'},
+  {t:30,text:'Then Ruben was seen near the fairground gates.'},
+  {t:40,text:'Later that night, Ruben called his mother from a pay phone.'},
+ ]);
+ assert.ok(!items.some(i=>/boss/i.test(i.name)),'no "Ruben’s Boss" item survives');
+ const ruben=items.find(i=>i.name==='Ruben');
+ assert.ok(ruben,'Ruben is a mention in his own right');
+ assert.deepEqual(ruben.times,[10,20,30,40],'the possessive mentions count for Ruben');
+});
+
+test('extractMentions folds an apostrophe-less possessive into the bare name',()=>{
+ const items=extractMentions([
+  {t:10,text:'He was working for Rubens Boss at the fair office that night.'},
+  {t:20,text:'She said Rubens Boss had sent him home early.'},
+  {t:30,text:'Then Ruben was seen near the fairground gates.'},
+  {t:40,text:'Later that night, Ruben called his mother from a pay phone.'},
+ ]);
+ assert.ok(!items.some(i=>/boss/i.test(i.name)),'the glued possessive item is gone');
+ const ruben=items.find(i=>i.name==='Ruben');
+ assert.ok(ruben,'Ruben keeps his mentions');
+ assert.deepEqual(ruben.times,[10,20,30,40],'the glued mentions move to Ruben');
+});
+
+test('assocCandidatesFromText requires repetition and a link to the main person',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const page='<div>Ruben Schmidt was questioned in the Copsey case.</div><div>Where is Ruben Schmidt now? The disappearance of Misty Copsey still haunts Puyallup.</div><div>Ruben Diaz won the local raffle on Saturday.</div><div>Photos of Ruben Schmidt from the nineties.</div>';
+ assert.equal(c.assocCandidatesFromText(page,'Ruben','Misty Copsey'),'Ruben Schmidt');
+ assert.equal(c.assocCandidatesFromText('<div>Ruben Diaz met Ruben Diaz at lunch.</div>','Ruben','Misty Copsey'),null,'no link to the main person: no resolution');
+ assert.equal(c.assocCandidatesFromText('<div>Ruben Schmidt</div>','Ruben','Misty Copsey'),null,'a single passing mention is not enough');
+});
+
+test('resolveAssociations gives a heavily mentioned first name its full name',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const page='<div>Ruben Schmidt was questioned in the Copsey case.</div><div>Where is Ruben Schmidt now? Misty Copsey vanished in 1992.</div><div>Photos of Ruben Schmidt from the nineties.</div>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:page})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ const ruben=out.find(i=>i.name==='Ruben Schmidt');
+ assert.ok(ruben,'the first name resolves to the full name');
+ assert.deepEqual(JSON.parse(JSON.stringify(ruben.times)),[10,20,30,40,50,60],'his mention times carry over');
+ assert.equal(ruben.via,'Ruben','the report can show where the full name came from');
+ assert.ok(!out.some(i=>i.key==='ruben'),'the bare first name is replaced');
+});

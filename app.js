@@ -227,6 +227,11 @@ function extractMentions(lines){
  const found=new Map();
  const runRe=/[A-Z][A-Za-z'’.-]*(?:\s+(?:[A-Z][A-Za-z'’.-]*|of|the|de|and|for|&))*/g;
  const noteMention=(words,sentenceStart,t,seen)=>{
+  // A possessive ends the name: "Ruben's Boss" is Ruben, plus his boss —
+  // the words after the apostrophe belong to the thing possessed, not to
+  // the person's name.
+  const poss=words.findIndex(w=>/['’]s$/i.test(w.replace(/\.+$/,'')));
+  if(poss>=0){words=words.slice(0,poss+1);words[poss]=words[poss].replace(/\.+$/,'').replace(/['’]s$/i,'')}
   while(words.length>1&&/^(of|the|de|and|for|&)$/i.test(words[words.length-1]))words.pop();
   while(words.length>1&&MENTION_STOP.has(words[0].toLowerCase().replace(/[.']/g,'')))words.shift();
   let name=words.join(' ').replace(/['’]s$/,'').replace(/[.,'-]+$/,'').trim();
@@ -271,6 +276,20 @@ function extractMentions(lines){
    }
   }
   prevEnds=/[.!?]['"’)]?\s*$/.test(text);
+ }
+ // An apostrophe-less possessive glues a person to the thing possessed
+ // ("Rubens Boss" is "Ruben's boss" with the apostrophe lost in
+ // transcription): when the stem is itself mentioned bare in this
+ // episode, the glued item's times belong to that person.
+ for(const e of [...found.values()]){
+  if(!found.has(e.key)||!e.name.includes(' '))continue;
+  const ft=e.key.split(' ')[0],tail=e.key.split(' ')[1];
+  if(ft.length<4||!ft.endsWith('s')||tail==='of')continue;
+  const stem=found.get(ft.slice(0,-1));
+  if(stem&&!stem.name.includes(' ')&&stem.count>=2){
+   stem.times.push(...e.times);stem.times.sort((a,b)=>a-b);stem.count+=e.count;stem.mid=stem.mid||e.mid;
+   found.delete(e.key);
+  }
  }
  // A bare first name belongs to the full name it matches (Kenia -> Kenia
  // Monge), including near-spellings a transcript often makes (Kenya).
@@ -329,6 +348,8 @@ async function prepareMentions(id){
  if(!lines?.length)return;
  mentionState.done=complete;
  mentionState.items=anchoredMentions(lines,id);
+ const st=mentionState;
+ try{const resolved=await resolveAssociations(st.items,id);if(resolved&&mentionState===st)st.items=resolved}catch{}
 }
 // Extract an episode's mentions from transcript lines: the show's own title is
 // filtered out, and names are anchored to the episode title — "Missing:
@@ -354,6 +375,70 @@ function anchoredMentions(lines,id){
  }
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
+}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v1')||'{}')}catch{assocCache={}}
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v1',JSON.stringify(assocCache))}catch{}}
+// Scan one web-results page (tags stripped) for a full name for firstName
+// that is tied to the episode's main person: the name must show up at
+// least twice, at least once near the main person's surname, and must not
+// simply be the main person themselves.
+function assocCandidatesFromText(text,firstName,primary){
+ const flat=String(text||'').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ');
+ const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
+ const counts=new Map();
+ const re=/\b([A-Z][a-z]+)\s+([A-Z][a-z]+)/g;let m;
+ while((m=re.exec(flat))){
+  if(!nearName(m[1].toLowerCase(),firstName.toLowerCase()))continue;
+  if(m[2].toLowerCase()===surname)continue;
+  const full=m[1]+' '+m[2];
+  const near=flat.slice(Math.max(0,m.index-300),m.index+300).toLowerCase().includes(surname);
+  const cur=counts.get(full)||{n:0,near:false};
+  cur.n++;cur.near=cur.near||near;counts.set(full,cur);
+ }
+ let best=null;
+ for(const [full,c] of counts)if(c.n>=2&&c.near&&(!best||c.n>best.n))best={name:full,n:c.n};
+ return best?.name||null;
+}
+// Give heavily mentioned first names their full name: when an episode
+// only ever calls someone "Ruben" (5+ mentions, counting near-spellings),
+// search the web for that first name alongside the episode's main person
+// (from the title) and, if a full name is solidly tied to both, rename
+// the mention to it so the photo search can find the person. Resolutions
+// (and misses) are cached on the device. Native app only; any failure
+// leaves the mentions exactly as they were.
+async function resolveAssociations(items,id){
+ const http=window.Capacitor?.Plugins?.CapacitorHttp;
+ if(!http||!items?.length)return items;
+ const titleNames=extractMentions([{t:0,text:S.episodes[id]?.title||''}]).filter(x=>x.name.includes(' '));
+ const primary=titleNames[0]?.name||items.filter(x=>x.name.includes(' ')).sort((a,b)=>b.times.length-a.times.length)[0]?.name||'';
+ if(!primary)return items;
+ let out=items;
+ const done=new Set();
+ for(const cand of out.filter(x=>!x.name.includes(' '))){
+  if(done.has(cand.key))continue;
+  const group=out.filter(x=>!x.name.includes(' ')&&nearName(x.key,cand.key));
+  group.forEach(x=>done.add(x.key));
+  const total=group.reduce((n,x)=>n+x.times.length,0);
+  if(total<5)continue;
+  const rep=group.slice().sort((a,b)=>b.times.length-a.times.length)[0];
+  const cacheKey=(primary+'|'+rep.key).toLowerCase();
+  let full=cacheKey in assocCache?assocCache[cacheKey]:undefined;
+  if(full===undefined){
+   full=null;
+   try{
+    const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
+    const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+primary+'" '+rep.name),headers});
+    full=assocCandidatesFromText(String(sr?.data||''),rep.name,primary);
+   }catch{}
+   assocCache[cacheKey]=full;saveAssocCache();
+  }
+  if(!full||out.some(x=>x.key===full.toLowerCase()))continue;
+  const times=group.flatMap(x=>x.times).sort((a,b)=>a-b);
+  out=out.filter(x=>!group.includes(x));
+  out.push({name:full,key:full.toLowerCase(),times,via:rep.name});
+ }
+ out.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
+ return out;
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v7')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
@@ -632,7 +717,7 @@ async function mentionReport(){
  for(const it of mentionState.items.slice(0,40)){
   const d=mentionState.resolved.get(it.key);
   const status=!d?(mentionState.pending.has(it.key)?'searching\u2026':'not searched yet'):d.rejected?'rejected by the people/places check':(d.images?.length?d.images.length+' photo(s) found':'no photo found');
-  out.push(it.name+' \u2014 mentioned '+it.times.length+'\u00d7, first at '+fmt(it.times[0])+' \u2014 '+(kindCache[it.key]||'not classified')+' \u2014 '+status);
+  out.push(it.name+(it.via?' [resolved from "'+it.via+'"]':'')+' \u2014 mentioned '+it.times.length+'\u00d7, first at '+fmt(it.times[0])+' \u2014 '+(kindCache[it.key]||'not classified')+' \u2014 '+status);
  }
  modal(`<h2>Popup report</h2><textarea readonly rows="14" style="width:100%;box-sizing:border-box;font-size:13px;user-select:text;-webkit-user-select:text">${esc(out.join('\n'))}</textarea><button onclick="closeModal()">Close</button>`);
 }
@@ -930,6 +1015,8 @@ async function renderMentionList(id){
   if(detailId!==id)return;
   if(!lines){host.innerHTML='<h3>Mentioned in this episode</h3><p class="muted">Needs a transcript \u2014 generate one in the Transcript section below and this list will fill in.</p>';return}
   items=anchoredMentions(lines,id);
+  items=await resolveAssociations(items,id).catch(()=>items);
+  if(detailId!==id)return;
  }
  const first=items.slice(0,40);
  const kinds=await Promise.all(first.map(it=>mentionKind(it.name).catch(()=> 'other')));
