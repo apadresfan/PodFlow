@@ -689,3 +689,50 @@ test('resolveAssociations never treats a title as a first name',async()=>{
  assert.ok(out.some(i=>i.name==='Sergeant'),'the title stays a title');
  assert.equal(calls,0,'no search is wasted on it');
 });
+
+test('assocDDG reads result titles, snippets and real article URLs',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const html='<div class="result"><h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnews.example%2Fcase-story&rut=abc">Ruben Schmidt questioned</a></h2><a class="result__snippet" href="//duckduckgo.com/l/?uddg=x">Ruben Schmidt was questioned in the Copsey case.</a></div>';
+ const dd=c.assocDDG(html);
+ assert.equal(dd.blocks.length,1);
+ assert.ok(dd.blocks[0].includes('Ruben Schmidt was questioned in the Copsey case.'));
+ assert.equal(dd.links[0],'https://news.example/case-story','the redirect wrapper is unwrapped');
+});
+
+test('resolveAssociations cross-checks a listing sighting against an article',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ // The surname appears in exactly ONE listing (not enough alone) and the
+ // linked article names him only twice (not enough alone) — together
+ // they corroborate.
+ const serp='<ul><li class="b_algo"><h2><a href="https://news.example/case-story">Case update</a></h2><p>Ruben Schmidt was questioned in the Copsey case.</p></li><li class="b_algo"><h2>Fair days</h2><p>Ruben worked the fair booths that summer.</p></li></ul>';
+ const article='Police questioned Ruben Schmidt for hours. Misty Copsey vanished that night. Ruben Schmidt denied knowing her.';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?article:url.includes('duckduckgo')?'':serp})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ assert.ok(out.some(i=>i.name==='Ruben Schmidt'),'the cross-check resolves him');
+ assert.ok(items.some(i=>i.name==='Ruben Schmidt'),'the caller’s list is updated in place, mid-pass');
+ const dbg=vm.runInContext('assocDebug',c);
+ assert.equal(dbg.id,'ep1');
+ assert.ok(dbg.lines.some(l=>l.startsWith('Ruben:')&&l.includes('cross-check')),'the report records how he resolved');
+});
+
+test('resolveAssociations records a readable near-miss when nothing resolves',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const serp='<ul><li class="b_algo"><h2>Gallery</h2><p>Ruben Schmidt photo gallery from the fair days.</p></li></ul>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:serp})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ assert.ok(!out.some(i=>i.name==='Ruben Schmidt'),'one listing is still not enough');
+ const line=vm.runInContext('assocDebug',c).lines.find(l=>l.startsWith('Ruben:'));
+ assert.ok(line&&line.includes('no match')&&line.includes('Ruben Schmidt'),'the near-miss is in the diagnostics');
+});

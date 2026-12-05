@@ -376,8 +376,9 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v4')||'{}')}catch{assocCache={}}
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v4',JSON.stringify(assocCache))}catch{}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v5')||'{}')}catch{assocCache={}}
+let assocDebug={id:null,lines:[]};
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v5',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
@@ -399,28 +400,43 @@ const ASSOC_SURNAME_BLOCKLIST=new Set(['must','says','said','goes','going','gone
 // is not the main person's own surname or an ordinary headline word.
 // (First version scanned the whole results page as one bag of text and
 // resolved Ruben to "Ruben Must" out of a sports headline module.)
-function assocCandidatesFromBlocks(blocks,firstName,primary){
+// Adjacent capitalized word pairs, including overlapping ones — a plain
+// two-word regex match consumes the second word, so "Gallery Ruben
+// Schmidt" would never yield "Ruben Schmidt".
+function assocPairs(text){
+ const t=String(text||'');
+ const words=[...t.matchAll(/\b([A-Z][a-z]+)\b/g)].map(m=>({w:m[1],i:m.index,e:m.index+m[1].length}));
+ const out=[];
+ for(let k=0;k<words.length-1;k++){
+  if(!/^\s+$/.test(t.slice(words[k].e,words[k+1].i)))continue;
+  out.push({first:words[k].w,sur:words[k+1].w.toLowerCase(),full:words[k].w+' '+words[k+1].w});
+ }
+ return out;
+}
+function assocScanBlocks(blocks,firstName,primary){
  const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
  const byName=new Map();
  (blocks||[]).forEach((block,bi)=>{
   const seenHere=new Set();
-  const re=/\b([A-Z][a-z]+)\s+([A-Z][a-z]+)/g;let m;
-  while((m=re.exec(block))){
-   if(!nearName(m[1].toLowerCase(),firstName.toLowerCase()))continue;
-   const sur=m[2].toLowerCase();
-   if(sur===surname||ASSOC_SURNAME_BLOCKLIST.has(sur))continue;
-   const full=m[1]+' '+m[2];
-   if(seenHere.has(full))continue;seenHere.add(full);
-   const cur=byName.get(full)||{blocks:new Set(),linked:false};
+  for(const pr of assocPairs(block)){
+   if(!nearName(pr.first.toLowerCase(),firstName.toLowerCase()))continue;
+   if(pr.sur===surname||ASSOC_SURNAME_BLOCKLIST.has(pr.sur))continue;
+   if(seenHere.has(pr.full))continue;seenHere.add(pr.full);
+   const cur=byName.get(pr.full)||{blocks:new Set(),linked:false};
    cur.blocks.add(bi);
    if(block.toLowerCase().includes(surname))cur.linked=true;
-   byName.set(full,cur);
+   byName.set(pr.full,cur);
   }
  });
- let best=null;
- for(const [full,c] of byName)if(c.blocks.size>=2&&c.linked&&(!best||c.blocks.size>best.blocks.size))best={name:full,blocks:c.blocks};
- return best?.name||null;
+ let name=null,best=null;const sightings=new Map();
+ for(const [full,c] of byName){
+  sightings.set(full,c.blocks.size);
+  if(!best||c.blocks.size>best.blocks||(c.blocks.size===best.blocks&&c.linked&&!best.linked))best={name:full,blocks:c.blocks.size,linked:c.linked};
+  if(c.blocks.size>=2&&c.linked&&(!name||c.blocks.size>(byName.get(name)?.blocks.size||0)))name=full;
+ }
+ return {name,best,sightings};
 }
+function assocCandidatesFromBlocks(blocks,firstName,primary){return assocScanBlocks(blocks,firstName,primary).name}
 // Titles and filler words are not first names, however often a transcript
 // repeats them ("Sergeant" resolved to a person in 4.0.80 testing).
 const ASSOC_FIRSTNAME_STOP=new Set(['sergeant','sheriff','officer','detective','captain','lieutenant','colonel','doctor','mister','chief','agent','judge','mayor','pastor','father','mother','sister','brother','listen','wait','someone','something','investigators','police','girl','boy','man','woman']);
@@ -446,22 +462,41 @@ function assocArticleLinks(html,firstName,surname){
 }
 // Scan one article's full text: the main person must be named in it, and
 // a full name for firstName must appear at least three times.
-function assocNameFromArticle(text,firstName,primary){
+function assocScanArticle(text,firstName,primary){
  const flat=String(text||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ');
  const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
- if(!surname||!flat.toLowerCase().includes(surname))return null;
+ if(!surname||!flat.toLowerCase().includes(surname))return {name:null,best:null};
  const counts=new Map();
- const re=/\b([A-Z][a-z]+)\s+([A-Z][a-z]+)/g;let m;
- while((m=re.exec(flat))){
-  if(!nearName(m[1].toLowerCase(),firstName.toLowerCase()))continue;
-  const sur=m[2].toLowerCase();
-  if(sur===surname||ASSOC_SURNAME_BLOCKLIST.has(sur))continue;
-  const full=m[1]+' '+m[2];
-  counts.set(full,(counts.get(full)||0)+1);
+ for(const pr of assocPairs(flat)){
+  if(!nearName(pr.first.toLowerCase(),firstName.toLowerCase()))continue;
+  if(pr.sur===surname||ASSOC_SURNAME_BLOCKLIST.has(pr.sur))continue;
+  counts.set(pr.full,(counts.get(pr.full)||0)+1);
  }
- let best=null;
- for(const [full,n] of counts)if(n>=3&&(!best||n>best.n))best={name:full,n};
- return best?.name||null;
+ let name=null,best=null;
+ for(const [full,n] of counts){
+  if(!best||n>best.n)best={name:full,n};
+  if(n>=3&&(!name||n>(counts.get(name)||0)))name=full;
+ }
+ return {name,best};
+}
+function assocNameFromArticle(text,firstName,primary){return assocScanArticle(text,firstName,primary).name}
+// DuckDuckGo's plain-HTML results: title link + snippet per result, with
+// the real article URL tucked into the uddg parameter of its redirect.
+function assocDDG(html){
+ const raw=String(html||'');
+ const clean=t=>String(t||'').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ').trim();
+ const titles=[...raw.matchAll(/<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)];
+ const snips=[...raw.matchAll(/<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)].map(m=>m[1]);
+ const blocks=[],links=[];
+ titles.forEach((m,i)=>{
+  let u=m[1].replace(/&amp;/g,'&');
+  const ud=u.match(/[?&]uddg=([^&]+)/);
+  if(ud){try{u=decodeURIComponent(ud[1])}catch{}}
+  if(u.startsWith('//'))u='https:'+u;
+  blocks.push(clean(m[2]+' '+(snips[i]||'')));
+  links.push(/^https:/.test(u)&&!/duckduckgo\.com/.test(u)?u:'');
+ });
+ return {blocks,links};
 }
 // Give heavily mentioned first names their full name: when an episode
 // only ever calls someone "Ruben" (5+ mentions, counting near-spellings),
@@ -476,11 +511,12 @@ async function resolveAssociations(items,id){
  const titleNames=extractMentions([{t:0,text:S.episodes[id]?.title||''}]).filter(x=>x.name.includes(' '));
  const primary=titleNames[0]?.name||items.filter(x=>x.name.includes(' ')).sort((a,b)=>b.times.length-a.times.length)[0]?.name||'';
  if(!primary)return items;
+ const runLines=[];
  let out=items;
  const done=new Set();
  for(const cand of out.filter(x=>!x.name.includes(' '))){
   if(done.has(cand.key))continue;
-  if(ASSOC_FIRSTNAME_STOP.has(cand.key))continue;
+  if(ASSOC_FIRSTNAME_STOP.has(cand.key)){runLines.push(cand.name+': skipped (title or filler word, not a first name)');continue}
   const group=out.filter(x=>!x.name.includes(' ')&&nearName(x.key,cand.key));
   group.forEach(x=>done.add(x.key));
   const total=group.reduce((n,x)=>n+x.times.length,0);
@@ -490,40 +526,70 @@ async function resolveAssociations(items,id){
   let full=cacheKey in assocCache?assocCache[cacheKey]:undefined;
   if(full===undefined){
    full=null;
+   const notes=[];
    try{
     const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
-    // One query shape does not fit every results page (Diana resolved on
-    // the quoted search in 4.0.79 testing; Ruben did not), so try a small
-    // ladder of phrasings, each judged by the same strict listing rules.
+    // Try a small ladder of phrasings on two engines, each judged by the
+    // same strict listing rules; then follow the case-related article
+    // links, where the surname usually lives in the full text.
     const queries=['"'+primary+'" '+rep.name,rep.name+' '+primary,rep.name+' '+primary.split(' ').pop()];
-    const pages=[];
+    const surname=primary.split(' ').pop();
+    const sightings=new Map();
+    const articleLinks=[];const seenLinks=new Set();
+    const addLink=u=>{if(u&&!seenLinks.has(u)){seenLinks.add(u);articleLinks.push(u)}};
+    const scan=(blocks,engine)=>{
+     const r=assocScanBlocks(blocks,rep.name,primary);
+     for(const [n,c] of r.sightings)sightings.set(n,Math.max(sightings.get(n)||0,c));
+     notes.push(engine+': '+blocks.length+' listings'+(r.best?', best "'+r.best.name+'" in '+r.best.blocks+(r.best.linked?' (linked)':' (unlinked)'):''));
+     return r.name;
+    };
     for(const q of queries){
      const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
      const html=String(sr?.data||'');
-     pages.push(html);
-     full=assocCandidatesFromBlocks(assocResultBlocks(html),rep.name,primary);
-     if(full)break;
+     for(const u of assocArticleLinks(html,rep.name,surname))addLink(u);
+     full=scan(assocResultBlocks(html),'Bing');
+     if(full){notes.push('resolved from Bing listings');break}
     }
     if(!full){
-     // The listings are only teasers — the surname often lives in the
-     // articles behind them. Open the case-related ones (they mention
-     // the first name and the main person's surname) and scan the text.
-     const surname=primary.split(' ').pop();
-     const links=[];const seenLinks=new Set();
-     for(const html of pages)for(const u of assocArticleLinks(html,rep.name,surname)){if(!seenLinks.has(u)){seenLinks.add(u);links.push(u)}}
-     for(const u of links.slice(0,3)){
-      try{const r=await http.get({url:u,headers});full=assocNameFromArticle(String(r?.data||''),rep.name,primary);if(full)break}catch{}
+     for(const q of queries){
+      const sr=await http.get({url:'https://html.duckduckgo.com/html/?q='+encodeURIComponent(q),headers});
+      const dd=assocDDG(String(sr?.data||''));
+      dd.blocks.forEach((b,i)=>{const t=b.toLowerCase();if(t.includes(rep.name.toLowerCase())&&t.includes(surname.toLowerCase()))addLink(dd.links[i])});
+      full=scan(dd.blocks,'DuckDuckGo');
+      if(full){notes.push('resolved from DuckDuckGo listings');break}
      }
     }
-   }catch{}
+    if(!full){
+     let opened=0,bestArt=null;
+     for(const u of articleLinks.slice(0,3)){
+      try{
+       const r=await http.get({url:u,headers});opened++;
+       const sc=assocScanArticle(String(r?.data||''),rep.name,primary);
+       if(sc.best&&(!bestArt||sc.best.n>bestArt.n))bestArt=sc.best;
+       if(sc.name){full=sc.name;notes.push('resolved from a linked article');break}
+       if(sc.best&&sc.best.n>=2&&(sightings.get(sc.best.name)||0)>=1){full=sc.best.name;notes.push('resolved by cross-check (a listing plus a linked article)');break}
+      }catch{}
+     }
+     if(!full)notes.push('articles: '+opened+' opened'+(bestArt?', best "'+bestArt.name+'" x'+bestArt.n:''));
+    }
+   }catch{notes.push('a search step failed')}
    assocCache[cacheKey]=full;saveAssocCache();
+   runLines.push(rep.name+': '+(full?'resolved to '+full:'no match')+' — '+notes.join('; '));
+  }else{
+   runLines.push(rep.name+': '+(full?'cached resolution to '+full:'cached miss'));
   }
   if(!full||out.some(x=>x.key===full.toLowerCase()))continue;
   const times=group.flatMap(x=>x.times).sort((a,b)=>a-b);
   out=out.filter(x=>!group.includes(x));
   out.push({name:full,key:full.toLowerCase(),times,via:rep.name});
+  // Apply the rename to the caller's list right away, so a name resolved
+  // mid-playback takes effect at its next mention instead of waiting for
+  // the whole pass (later candidates can take minutes of fetching).
+  items.length=0;items.push(...out);
  }
  out.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
+ items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
+ if(runLines.some(l=>!l.includes('cached'))||assocDebug.id!==id)assocDebug={id,lines:runLines};
  return out;
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v8')||'{}')}catch{imgCache={}}
@@ -819,6 +885,7 @@ async function mentionReport(){
   const status=!d?(mentionState.pending.has(it.key)?'searching\u2026':'not searched yet'):d.rejected?'rejected by the people/places check':(d.images?.length?d.images.length+' photo(s) found':'no photo found');
   out.push(it.name+(it.via?' [resolved from "'+it.via+'"]':'')+' \u2014 mentioned '+it.times.length+'\u00d7, first at '+fmt(it.times[0])+' \u2014 '+(kindCache[it.key]||'not classified')+' \u2014 '+status);
  }
+ if(assocDebug.id===id&&assocDebug.lines.length){out.push('','Association checks:');for(const l of assocDebug.lines)out.push(l)}
  modal(`<h2>Popup report</h2><textarea readonly rows="14" style="width:100%;box-sizing:border-box;font-size:13px;user-select:text;-webkit-user-select:text">${esc(out.join('\n'))}</textarea><button onclick="closeModal()">Close</button>`);
 }
 function openPhotoLookup(){
