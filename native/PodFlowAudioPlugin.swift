@@ -147,7 +147,7 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  @objc func appendSpeechFile(_ call: CAPPluginCall){main{do{guard let s=call.getString("data"),let d=Data(base64Encoded:s),let f=self.speechHandle else{call.reject("Missing file data");return};try f.write(contentsOf:d);call.resolve()}catch{call.reject(error.localizedDescription)}}}
  @objc func finishSpeechFile(_ call: CAPPluginCall){main{do{try self.speechHandle?.close();self.speechHandle=nil;guard let u=self.speechFile else{call.reject("Missing file");return};call.resolve(["url":u.absoluteString])}catch{call.reject(error.localizedDescription)}}}
  @objc func deleteSpeechFile(_ call: CAPPluginCall){main{guard let raw=call.getString("url"),let u=URL(string:raw),u==self.speechFile else{call.resolve();return};try? FileManager.default.removeItem(at:u);self.speechFile=nil;call.resolve()}}
- @objc func speechAvailable(_ call: CAPPluginCall){if #available(iOS 26, *){call.resolve(["available":true])}else{call.resolve(["available":false])}}
+ @objc func speechAvailable(_ call: CAPPluginCall){if #available(iOS 26, *){call.resolve(["available":SpeechTranscriber.isAvailable])}else{call.resolve(["available":false])}}
  @objc func transcribeFile(_ call: CAPPluginCall){
   guard let raw=call.getString("url"),let u=URL(string:raw),u.isFileURL,u==speechFile else{call.reject("Invalid speech file");return}
   guard #available(iOS 26, *) else{call.reject("Apple Speech needs iOS 26 or later");return}
@@ -162,7 +162,7 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  }
  @available(iOS 26, *)
  private func runAppleTranscription(_ url: URL) async throws -> (Double,[[String:Any]]) {
-  let transcriber=SpeechTranscriber(locale:Locale(identifier:"en-US"),preset:.offlineTranscription)
+  let transcriber=SpeechTranscriber(locale:Locale(identifier:"en-US"),transcriptionOptions:[],reportingOptions:[],attributeOptions:[.audioTimeRange])
   if let request=try await AssetInventory.assetInstallationRequest(supporting:[transcriber]){try await request.downloadAndInstall()}
   let asset=AVURLAsset(url:url)
   let dur=try await asset.load(.duration).seconds
@@ -176,7 +176,7 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     if text.isEmpty{continue}
     var start:Double?=nil;var end:Double=0
     for run in result.text.runs{
-     if let r=run.audioTimeRange{
+     if let r=run[SpeechTranscriber.AudioTimeRangeAttribute.self]{
       let a=r.start.seconds,b=r.end.seconds
       if a.isFinite&&(start==nil||a<start!){start=a}
       if b.isFinite&&b>end{end=b}

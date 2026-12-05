@@ -430,7 +430,7 @@ test('Apple Speech wiring: generateTranscript tries it first, Swift and facade e
  assert.ok(source.includes('if(!appleDone){'),'the Whisper loop is skipped when Apple Speech succeeded');
  assert.ok(source.includes('Transcribed with Apple Speech.'),'the transcript source is reported honestly');
  const swift=fs.readFileSync(__dirname+'/../native/PodFlowAudioPlugin.swift','utf8');
- assert.ok(swift.includes('SpeechTranscriber')&&swift.includes('.offlineTranscription'),'the plugin uses SpeechAnalyzer with the file-transcription preset');
+ assert.ok(swift.includes('SpeechTranscriber')&&swift.includes('attributeOptions:[.audioTimeRange]'),'the plugin uses SpeechAnalyzer with explicit options (the GM SDK has no offlineTranscription preset)');
  assert.ok(swift.includes('#available(iOS 26, *)'),'the native path is gated on iOS 26');
  assert.ok(swift.includes('"transcribeFile"')&&swift.includes('"speechAvailable"'),'the plugin methods are registered');
  const facade=fs.readFileSync(__dirname+'/../native/native-audio.js','utf8');
