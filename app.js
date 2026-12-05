@@ -914,6 +914,35 @@ async function verifyCtxImages(data,name,ctxSurname,notes=[]){
  }
  return null;
 }
+const sweepCache={};
+async function assocNewsSweep(name,ctxSurname){
+ // For a resolved name: web-search the person together with the case,
+ // open the articles, and harvest photos captioned with the person.
+ // Newsrooms caption their photos; the transcript pages the name
+ // resolver reads carry no captioned photos at all (4.0.86 diagnostics:
+ // the harvest pool was podcast artwork, and context image searches
+ // returned almost nothing).
+ const key=name.toLowerCase();
+ if(key in sweepCache)return sweepCache[key];
+ const http=window.Capacitor?.Plugins?.CapacitorHttp;
+ let out=null;
+ if(http){
+  const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
+  try{
+   const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+name+'" '+ctxSurname),headers});
+   const links=assocArticleLinks(String(sr?.data||''),name.split(' ')[0],ctxSurname);
+   for(const u of links.slice(0,4)){
+    try{
+     const r=await http.get({url:u,headers});
+     const photos=assocArticleImages(String(r?.data||''),u,name);
+     if(photos.length){out={images:photos};break}
+    }catch{}
+   }
+  }catch{}
+ }
+ sweepCache[key]=out;
+ return out;
+}
 async function lookupMentionPhotos(name,kind,ctx=''){
  const chain=async(q,mug)=>{
   let d;
@@ -930,15 +959,20 @@ async function lookupMentionPhotos(name,kind,ctx=''){
   // advisor on 4.0.83, a researcher on 4.0.84) is worse than none, so
   // the plain passes below are NOT used for resolved names.
   const notes=[];
-  d=await chain(name+' '+ctx,false);
-  notes.push('context search (clean): '+(d?d.images.length+' candidate(s)':'nothing'));
-  if(d)d=await verifyCtxImages(d,name,ctx,notes);
+  d=await assocNewsSweep(name,ctx);
+  notes.push('news-article sweep: '+(d?d.images.length+' captioned photo(s) found':'nothing captioned'));
+  const swept=!!d;
+  if(!d){
+   d=await chain(name+' '+ctx,false);
+   notes.push('context search (clean): '+(d?d.images.length+' candidate(s)':'nothing'));
+   if(d)d=await verifyCtxImages(d,name,ctx,notes);
+  }
   if(!d){
    d=await chain(name+' '+ctx,true);
    notes.push('context search (booking-photo pass): '+(d?d.images.length+' candidate(s)':'nothing'));
    if(d)d=await verifyCtxImages(d,name,ctx,notes);
   }
-  notes.push(d?'showing the verified photo':'no verified photo');
+  notes.push(d?(swept?'showing the captioned photo from a case article':'showing the verified photo'):'no verified photo');
   photoDebug[name]=notes;
   return d;
  }

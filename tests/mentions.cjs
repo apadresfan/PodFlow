@@ -891,3 +891,26 @@ test('verification accepts a plain-words case page and records diagnostics',asyn
  const dbg=vm.runInContext('photoDebug',c);
  assert.ok(dbg['Ruben Schmidt']&&dbg['Ruben Schmidt'].some(l=>l.includes('verified')),'diagnostics were recorded');
 });
+
+test('the news-article sweep finds captioned photos in case articles',async()=>{
+ const setup=(articleHtml)=>{
+  const c=vm.createContext({URL});
+  c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+  c.fetch=async()=>({json:async()=>({results:[]})});
+  const serp='<ul><li class="b_algo"><h2><a href="https://news.example/story">Case story</a></h2><p>Ruben Schmidt spoke about Misty Copsey this week.</p></li></ul>';
+  c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?articleHtml:url.includes('bing.com/search')?serp:'<html></html>'})}}}};
+  vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+  vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+  vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+  vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+  return c;
+ };
+ const withPhoto=setup('<figure><img src="/img/ruben-now.jpg" alt="Ruben Schmidt today"><figcaption>Ruben Schmidt</figcaption></figure>');
+ const d=await withPhoto.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
+ assert.ok(d&&d.images[0].src==='https://news.example/img/ruben-now.jpg','the captioned news photo is used');
+ const dbg=vm.runInContext('photoDebug',withPhoto);
+ assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('news-article sweep')&&l.includes('captioned')),'the sweep is on the record');
+ const noPhoto=setup('<p>Ruben Schmidt declined to comment. Misty Copsey vanished in 1992.</p>');
+ const d2=await noPhoto.assocNewsSweep('Ruben Schmidt','Copsey');
+ assert.equal(d2,null,'an article without his captioned photo yields nothing');
+});
