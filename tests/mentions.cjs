@@ -795,6 +795,7 @@ test('resolveAssociations keeps the transcript’s first-name spelling',async()=
  assert.ok(ruben,'he resolved');
  assert.equal(ruben.name,'Ruben Schmidt','the surname comes from the web; the first name stays the episode’s');
  assert.equal(ruben.assoc,'Misty Copsey','the item remembers its case context for photo searches');
+ assert.equal(ruben.rawName,'Rueben Schmidt','and the sources’ own spelling, for searching');
 });
 
 test('lookupMentionPhotos searches resolved names with case context first',async()=>{
@@ -987,4 +988,22 @@ test('the sweep traces each article it opens',async()=>{
  assert.ok(d&&d.images[0].src==='https://cdn.example/r.jpg','the traced sweep lands the photo');
  const dbg=vm.runInContext('photoDebug',c);
  assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('news.example')&&l.includes('captioned photo found')),'the opened article is on the record');
+});
+
+test('the sweep also reads DuckDuckGo and the sources’ spelling',async()=>{
+ const c=vm.createContext({URL});
+ c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+ c.fetch=async()=>({json:async()=>({results:[]})});
+ const ddg='<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.thenewstribune.com%2Fnews%2Farticle.html">The Stolen Child</a>'
+  +'<a class="result__snippet">Rheuban Schmidt, years later, still says he knows nothing about that night.</a>';
+ const article='<p>Misty Copsey vanished in 1992.</p><img src="https://cdn.example/rheuban.jpg" alt=""><p>Rheuban Schmidt, 2001 (Source: Pierce County Sheriff)</p>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('thenewstribune.com')?article:url.includes('duckduckgo')?ddg:'<html></html>'})}}}};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const d=await c.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey','Rueben Schmidt');
+ assert.ok(d&&d.images[0].src==='https://cdn.example/rheuban.jpg','the Tribune photo arrives via the second engine');
+ const dbg=vm.runInContext('photoDebug',c);
+ assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('thenewstribune.com')&&l.includes('captioned photo found')),'the Tribune is on the record this time');
 });

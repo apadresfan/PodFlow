@@ -698,6 +698,7 @@ async function resolveAssociations(items,id){
    runLines.push(rep.name+': '+(full?'cached resolution to '+full:'cached miss'));
   }
   publish();
+  const rawFull=full;
   if(full){
    // The episode keeps its own spelling of the first name; the web only
    // supplies the surname. (4.0.83 testing resolved him as "Rueben"
@@ -709,7 +710,7 @@ async function resolveAssociations(items,id){
   if(!full||out.some(x=>x.key===full.toLowerCase()))continue;
   const times=group.flatMap(x=>x.times).sort((a,b)=>a-b);
   out=out.filter(x=>!group.includes(x));
-  out.push({name:full,key:full.toLowerCase(),times,via:rep.name,assoc:primary,...(itemPhotos.length?{photos:itemPhotos}:{})});
+  out.push({name:full,key:full.toLowerCase(),times,via:rep.name,assoc:primary,...(rawFull&&rawFull!==full?{rawName:rawFull}:{}),...(itemPhotos.length?{photos:itemPhotos}:{})});
   // Apply the rename to the caller's list right away, so a name resolved
   // mid-playback takes effect at its next mention instead of waiting for
   // the whole pass (later candidates can take minutes of fetching).
@@ -941,7 +942,7 @@ function ensureMention(it){
   try{
    const kind=await mentionKind(it.name);
    if(!mentionGateOk(kind,it.name)){mentionState.resolved.set(it.key,{rejected:true});return}
-   const data=it.photos?.length?{images:it.photos}:await lookupMentionPhotos(it.name,kind,it.assoc?it.assoc.split(' ').pop():'');
+   const data=it.photos?.length?{images:it.photos}:await lookupMentionPhotos(it.name,kind,it.assoc?it.assoc.split(' ').pop():'',it.rawName||'');
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
@@ -969,7 +970,7 @@ async function verifyCtxImages(data,name,ctxSurname,notes=[]){
  return null;
 }
 const sweepCache={};
-async function assocNewsSweep(name,ctxSurname,notes=[]){
+async function assocNewsSweep(name,ctxSurname,notes=[],rawName=''){
  // For a resolved name: web-search the person together with the case,
  // open the articles, and harvest photos captioned with the person.
  // Newsrooms caption their photos; the transcript pages the name
@@ -985,12 +986,23 @@ async function assocNewsSweep(name,ctxSurname,notes=[]){
   const surname=name.split(' ').pop();
   try{
    const links=[];const seen=new Set();
+   const variants=[name];
+   if(rawName&&rawName.toLowerCase()!==name.toLowerCase())variants.push(rawName);
+   for(const v of variants){
+    for(const q of ['"'+v+'" '+ctxSurname,'"'+v+'"']){
+     const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
+     for(const u of assocSweepLinks(String(sr?.data||''),surname,ctxSurname))if(!seen.has(u)){seen.add(u);links.push(u)}
+    }
+   }
+   // A second engine: DuckDuckGo's index carries case coverage Bing's
+   // phone results missed more than once in this feature's testing.
    for(const q of ['"'+name+'" '+ctxSurname,'"'+name+'"']){
-    const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
-    for(const u of assocSweepLinks(String(sr?.data||''),surname,ctxSurname))if(!seen.has(u)){seen.add(u);links.push(u)}
+    const sr=await http.get({url:'https://html.duckduckgo.com/html/?q='+encodeURIComponent(q),headers});
+    const dd=assocDDG(String(sr?.data||''));
+    dd.blocks.forEach((b,i)=>{const t=b.toLowerCase();if(t.includes(surname.toLowerCase())||t.includes(ctxSurname.toLowerCase())){const u=dd.links[i];if(u&&!seen.has(u)){seen.add(u);links.push(u)}}});
    }
    tr.push('sweep: '+links.length+' article link(s) from the searches');
-   for(const u of links.slice(0,8)){
+   for(const u of links.slice(0,12)){
     let host=u;try{host=new URL(u).hostname.replace(/^www\./,'')}catch{}
     try{
      const r=await http.get({url:u,headers});
@@ -1006,7 +1018,7 @@ async function assocNewsSweep(name,ctxSurname,notes=[]){
  sweepCache[key]={out,tr};
  return out;
 }
-async function lookupMentionPhotos(name,kind,ctx=''){
+async function lookupMentionPhotos(name,kind,ctx='',rawName=''){
  const chain=async(q,mug)=>{
   let d;
   if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true,mug,q);if(!d)d=await imageLookup(name,mug,q);if(!d)d=await newsImageLookup(name,mug,q)}
@@ -1022,7 +1034,7 @@ async function lookupMentionPhotos(name,kind,ctx=''){
   // advisor on 4.0.83, a researcher on 4.0.84) is worse than none, so
   // the plain passes below are NOT used for resolved names.
   const notes=[];
-  d=await assocNewsSweep(name,ctx,notes);
+  d=await assocNewsSweep(name,ctx,notes,rawName);
   notes.push('news-article sweep: '+(d?d.images.length+' captioned photo(s) found':'nothing captioned'));
   const swept=!!d;
   if(!d){
@@ -1410,7 +1422,7 @@ async function renderMentionList(id){
   const datas=await Promise.all(batch.map(async it=>{
    const d=resolvedMap?.get(it.key);
    if(d&&!d.rejected)return d;
-   try{return it.photos?.length?{images:it.photos}:await lookupMentionPhotos(it.name,await mentionKind(it.name),it.assoc?it.assoc.split(' ').pop():'')}catch{return null}
+   try{return it.photos?.length?{images:it.photos}:await lookupMentionPhotos(it.name,await mentionKind(it.name),it.assoc?it.assoc.split(' ').pop():'',it.rawName||'')}catch{return null}
   }));
   if(detailId!==id)return;
   batch.forEach((it,i)=>{if(rows.length<30)rows.push({name:it.name,times:it.times,images:datas[i]?.images||[]})});
