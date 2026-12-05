@@ -1007,3 +1007,34 @@ test('the sweep also reads DuckDuckGo and the sources’ spelling',async()=>{
  const dbg=vm.runInContext('photoDebug',c);
  assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('thenewstribune.com')&&l.includes('captioned photo found')),'the Tribune is on the record this time');
 });
+
+test('braveImageLookup parses embedded results and filters by surname',async()=>{
+ const c=vm.createContext({URL});
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:
+  '{title:"",url:"https://crimejunkiepodcast.com/missing-misty-copsey/",source:"crimejunkiepodcast.com",thumbnail:{src:"https://imgs.search.brave.com/thumb1",original:"https://crimejunkiepodcast.com/wp-content/uploads/2020/12/RheubanSchmidt.jpg",height:300,width:200}},'
+  +'{title:"Misty Copsey",url:"https://crimejunkiepodcast.com/missing-misty-copsey/",thumbnail:{src:"https://imgs.search.brave.com/thumb2",original:"https://crimejunkiepodcast.com/wp-content/uploads/2020/12/MistyCopsey.jpg",height:300,width:200}}'
+ })}}}};
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const d=await c.braveImageLookup('Ruben Schmidt','Copsey');
+ assert.ok(d&&d.images.length===1,'only the surname-bearing candidate survives');
+ assert.equal(d.images[0].full,'https://crimejunkiepodcast.com/wp-content/uploads/2020/12/RheubanSchmidt.jpg');
+ assert.equal(d.images[0].link,'https://crimejunkiepodcast.com/missing-misty-copsey/');
+ assert.equal(d.images[0].src,'https://imgs.search.brave.com/thumb1');
+});
+
+test('a Brave candidate verifies against the episode page',async()=>{
+ const c=vm.createContext({URL});
+ c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+ c.fetch=async()=>({json:async()=>({results:[]})});
+ const brave='{title:"",url:"https://crimejunkiepodcast.com/missing-misty-copsey/",thumbnail:{src:"https://imgs.search.brave.com/thumb1",original:"https://crimejunkiepodcast.com/wp-content/uploads/2020/12/RheubanSchmidt.jpg"}}';
+ const epPage='The case of Misty Copsey. Rheuban Schmidt was her friend. Schmidt had been questioned. Copsey vanished after the fair.';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('search.brave.com')?brave:url.includes('crimejunkiepodcast.com')?epPage:'<html></html>'})}}}};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const d=await c.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey','Rueben Schmidt');
+ assert.ok(d&&/RheubanSchmidt\.jpg/.test(d.images[0].full),'his photo, from the show’s own site, verifies and shows');
+ const dbg=vm.runInContext('photoDebug',c);
+ assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('Brave Images')),'the Brave pass is on the record');
+});

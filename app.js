@@ -1018,6 +1018,41 @@ async function assocNewsSweep(name,ctxSurname,notes=[],rawName=''){
  sweepCache[key]={out,tr};
  return out;
 }
+async function braveImageLookup(name,ctxSurname){
+ // Brave Images' index carries photos the other engines miss. For
+ // Ruben Schmidt its top result is the Crime Junkie site's own episode
+ // page hosting a file named RheubanSchmidt.jpg, and that page names
+ // both Schmidt and Copsey — so the standard page verification passes
+ // it unchanged; this lookup only has to deliver the candidate.
+ // Results are embedded in the results page as JS objects:
+ // {title, url:<source page>, thumbnail:{src, original:<image>}}.
+ const http=window.Capacitor?.Plugins?.CapacitorHttp;
+ if(!http)return null;
+ const sur=name.split(' ').pop().toLowerCase();
+ try{
+  const r=await http.get({url:'https://search.brave.com/images?q='+encodeURIComponent(name+' '+ctxSurname),headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'}});
+  const raw=String(r?.data||'').replace(/\\u002F/g,'/').replace(/\\u003A/g,':');
+  const out=[];const seen=new Set();
+  const last=(win,re)=>{const ms=[...win.matchAll(re)];return ms.length?ms[ms.length-1][1]:''};
+  for(const m of raw.matchAll(/original:"(https:[^"]+)"/g)){
+   const img=m[1];
+   if(seen.has(img))continue;
+   const win=raw.slice(Math.max(0,m.index-900),m.index);
+   const page=last(win,/url:"(https:[^"]+)"/g);
+   const thumb=last(win,/src:"(https:[^"]+)"/g)||img;
+   const title=last(win,/title:"([^"]*)"/g);
+   // The candidate must at least claim the surname — in the image's own
+   // filename or in its title. Page verification decides the rest.
+   const squash=(img.split('/').pop()||'').toLowerCase().replace(/[^a-z]/g,'');
+   if(!squash.includes(sur)&&!title.toLowerCase().includes(sur))continue;
+   seen.add(img);
+   let host='';try{host=new URL(page||img).hostname.replace(/^www\./,'')}catch{}
+   out.push({src:thumb,full:img,link:page||img,title:title||name,credit:host});
+   if(out.length>=8)break;
+  }
+  return out.length?{images:out}:null;
+ }catch{return null}
+}
 async function lookupMentionPhotos(name,kind,ctx='',rawName=''){
  const chain=async(q,mug)=>{
   let d;
@@ -1037,6 +1072,11 @@ async function lookupMentionPhotos(name,kind,ctx='',rawName=''){
   d=await assocNewsSweep(name,ctx,notes,rawName);
   notes.push('news-article sweep: '+(d?d.images.length+' captioned photo(s) found':'nothing captioned'));
   const swept=!!d;
+  if(!d){
+   d=await braveImageLookup(name,ctx);
+   notes.push('Brave Images: '+(d?d.images.length+' candidate(s)':'nothing'));
+   if(d)d=await verifyCtxImages(d,name,ctx,notes);
+  }
   if(!d){
    d=await chain(name+' '+ctx,false);
    notes.push('context search (clean): '+(d?d.images.length+' candidate(s)':'nothing'));
