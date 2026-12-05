@@ -451,7 +451,7 @@ const ASSOC_FIRSTNAME_STOP=new Set(['sergeant','sheriff','officer','detective','
 // Links out of the result listings that talk about the first name AND the
 // main person — the articles worth opening when the listings themselves
 // never print the surname.
-function assocArticleImages(html,pageUrl,name){
+function assocArticleImages(html,pageUrl,name,primarySurname=''){
  // Photos embedded in a case article whose own alt text, title or figure
  // caption names this person are case-verified by construction: they sit
  // inside case coverage, labeled with the person's name. (Added after
@@ -459,6 +459,13 @@ function assocArticleImages(html,pageUrl,name){
  // bot-wall the fetches, and even Diana Smith lost her photos.)
  const first=name.split(' ')[0].toLowerCase(),sur=name.split(' ').pop().toLowerCase();
  const named=txt=>assocPairs(String(txt||'').replace(/<[^>]+>/g,' ')).some(pr=>nearName(pr.first.toLowerCase(),first)&&nearName(pr.sur,sur));
+ // When the primary's surname is given, the article itself must be about
+ // the case — a same-named stranger's captioned photo fails here even
+ // though its caption names him.
+ if(primarySurname){
+  const flat=String(html||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').toLowerCase();
+  if(!flat.includes(primarySurname.toLowerCase()))return [];
+ }
  const out=[];const seen=new Set();
  const take=(tag,ok)=>{
   if(!ok)return;
@@ -476,10 +483,16 @@ function assocArticleImages(html,pageUrl,name){
   if(img)take(img[0],named(f));
   if(out.length>=4)return out;
  }
- for(const tag of String(html||'').match(/<img[^>]+>/gi)||[]){
+ const H=String(html||'');
+ for(const m of H.matchAll(/<img[^>]+>/gi)){
+  const tag=m[0];
   const alt=(tag.match(/alt\s*=\s*"([^"]*)"/i)||tag.match(/alt\s*=\s*'([^']*)'/i)||[])[1]||'';
   const ttl=(tag.match(/title\s*=\s*"([^"]*)"/i)||[])[1]||'';
-  take(tag,named(alt)||named(ttl));
+  // News layouts put the caption in a div right under the photo rather
+  // than inside the figure or the alt text (the News Tribune page with
+  // Ruben Schmidt's photo works this way), so the stretch of page
+  // following the image counts as its caption too.
+  take(tag,named(alt)||named(ttl)||named(H.slice(m.index+tag.length,m.index+tag.length+700)));
   if(out.length>=4)break;
  }
  return out;
@@ -628,10 +641,10 @@ async function resolveAssociations(items,id){
      if(!full)notes.push('articles: '+opened+' opened'+(bestArt?', best "'+bestArt.name+'" x'+bestArt.n:''));
     }
     if(full){
-     for(const a of fetchedArts){photos=assocArticleImages(a.html,a.u,full);if(photos.length)break}
+     for(const a of fetchedArts){photos=assocArticleImages(a.html,a.u,full,surname);if(photos.length)break}
      if(!photos.length){
       for(const u of articleLinks.filter(x=>!fetchedArts.some(a=>a.u===x)).slice(0,2)){
-       try{const r=await http.get({url:u,headers});photos=assocArticleImages(String(r?.data||''),u,full);if(photos.length)break}catch{}
+       try{const r=await http.get({url:u,headers});photos=assocArticleImages(String(r?.data||''),u,full,surname);if(photos.length)break}catch{}
       }
      }
      if(photos.length)notes.push('harvested '+photos.length+' captioned photo(s) from case articles');
@@ -929,12 +942,16 @@ async function assocNewsSweep(name,ctxSurname){
  if(http){
   const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
   try{
-   const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+name+'" '+ctxSurname),headers});
-   const links=assocArticleLinks(String(sr?.data||''),name.split(' ')[0],ctxSurname);
-   for(const u of links.slice(0,4)){
+   const first=name.split(' ')[0];
+   const links=[];const seen=new Set();
+   for(const q of ['"'+name+'" '+ctxSurname,'"'+name+'"']){
+    const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
+    for(const u of assocArticleLinks(String(sr?.data||''),first,q.includes(ctxSurname)?ctxSurname:''))if(!seen.has(u)){seen.add(u);links.push(u)}
+   }
+   for(const u of links.slice(0,6)){
     try{
      const r=await http.get({url:u,headers});
-     const photos=assocArticleImages(String(r?.data||''),u,name);
+     const photos=assocArticleImages(String(r?.data||''),u,name,ctxSurname);
      if(photos.length){out={images:photos};break}
     }catch{}
    }

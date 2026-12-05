@@ -905,7 +905,7 @@ test('the news-article sweep finds captioned photos in case articles',async()=>{
   vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
   return c;
  };
- const withPhoto=setup('<figure><img src="/img/ruben-now.jpg" alt="Ruben Schmidt today"><figcaption>Ruben Schmidt</figcaption></figure>');
+ const withPhoto=setup('<p>Misty Copsey vanished in 1992.</p><figure><img src="/img/ruben-now.jpg" alt="Ruben Schmidt today"><figcaption>Ruben Schmidt</figcaption></figure>');
  const d=await withPhoto.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
  assert.ok(d&&d.images[0].src==='https://news.example/img/ruben-now.jpg','the captioned news photo is used');
  const dbg=vm.runInContext('photoDebug',withPhoto);
@@ -913,4 +913,20 @@ test('the news-article sweep finds captioned photos in case articles',async()=>{
  const noPhoto=setup('<p>Ruben Schmidt declined to comment. Misty Copsey vanished in 1992.</p>');
  const d2=await noPhoto.assocNewsSweep('Ruben Schmidt','Copsey');
  assert.equal(d2,null,'an article without his captioned photo yields nothing');
+});
+
+test('assocArticleImages reads a caption printed under the photo',()=>{
+ const c=vm.createContext({URL});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ // News Tribune layout: empty alt text, the name in a caption div after
+ // the image, and the article itself about the case.
+ const tnt='<p>Misty Copsey disappeared after the fair.</p><div class="image"><img src="https://cdn.example/ruben-1992.jpg" alt=""></div><div class="caption">Ruben Schmidt, shown in a 1992 photo.</div><p>He was never charged in the Copsey case.</p>';
+ const got=c.assocArticleImages(tnt,'https://www.thenewstribune.com/news/article.html','Ruben Schmidt','Copsey');
+ assert.equal(got.length,1,'the caption under the photo names him');
+ assert.equal(got[0].src,'https://cdn.example/ruben-1992.jpg');
+ // The same captioned layout on a page that never mentions the case is
+ // a stranger, however good the caption looks.
+ const prof='<div class="image"><img src="https://cdn.example/advisor.jpg" alt=""></div><div class="caption">Rueben Schmidt, financial advisor.</div>';
+ assert.equal(c.assocArticleImages(prof,'https://advisor.example/team','Ruben Schmidt','Copsey').length,0,'no case mention, no photo');
 });
