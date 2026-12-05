@@ -959,13 +959,20 @@ async function verifyCtxImages(data,name,ctxSurname,notes=[]){
  const http=window.Capacitor?.Plugins?.CapacitorHttp;
  if(!http||!data?.images?.length)return null;
  const sur=name.split(' ').pop().toLowerCase(),ctxLc=ctxSurname.toLowerCase();
- for(const im of data.images.slice(0,3)){
+ // Case-linked candidates first: a source page whose address carries
+ // the primary surname (the show's own episode page, say) is the most
+ // likely home of the real photo, whatever order the search returned.
+ const squashUrl=u=>String(u||'').toLowerCase().replace(/[^a-z]/g,'');
+ const caseFirst=im=>squashUrl(im.link+' '+im.full+' '+im.src).includes(ctxLc)?0:1;
+ const ordered=[...data.images].sort((a,b)=>caseFirst(a)-caseFirst(b));
+ for(const im of ordered.slice(0,8)){
   if(!im.link){notes.push('a candidate had no source page');continue}
+  let host='';try{host=new URL(im.link).hostname.replace(/^www\./,'')}catch{}
   let html='';
-  try{const r=await http.get({url:im.link,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'}});html=String(r.data||'')}catch{notes.push('a candidate’s page could not be loaded');continue}
+  try{const r=await http.get({url:im.link,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'}});html=String(r.data||'')}catch{notes.push('a candidate’s page ('+host+') could not be loaded');continue}
   const flat=html.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').toLowerCase();
-  if(flat.includes(sur)&&flat.includes(ctxLc)){notes.push('a candidate’s page names both the person and '+ctxSurname+' — verified');return {images:[im]}}
-  notes.push('a candidate’s page did not name both — rejected');
+  if(flat.includes(sur)&&flat.includes(ctxLc)){notes.push('a candidate’s page ('+host+') names both the person and '+ctxSurname+' — verified');return {images:[im]}}
+  notes.push('a candidate’s page ('+host+') did not name both — rejected');
  }
  return null;
 }

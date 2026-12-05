@@ -1038,3 +1038,27 @@ test('a Brave candidate verifies against the episode page',async()=>{
  const dbg=vm.runInContext('photoDebug',c);
  assert.ok(dbg['Ruben Schmidt'].some(l=>l.includes('Brave Images')),'the Brave pass is on the record');
 });
+
+test('verification checks beyond the third candidate, case-linked first',async()=>{
+ const c=vm.createContext({URL});
+ const pages={
+  'advisor.example':'Ruben Schmidt, financial advisor. Book a consultation today.',
+  'school.example':'Ruben Schmidt teaches chemistry. Faculty directory and office hours.',
+  'team.example':'Ruben Schmidt scored twice for the under-18 squad on Saturday.',
+  'obit.example':'Ruben Schmidt, 1941-2019. Survived by his wife and three children.',
+  'show.example':'The case of Misty Copsey. Rheuban Schmidt was her friend. Copsey vanished after the fair.',
+ };
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>{for(const k in pages)if(url.includes(k))return{data:pages[k]};return{data:''}}}}}};
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const mk=h=>({src:'https://'+h+'/p.jpg',full:'https://'+h+'/p.jpg',link:'https://'+h+'/page',title:'Ruben Schmidt',credit:h});
+ const notes=[];
+ const d=await c.verifyCtxImages({images:[mk('advisor.example'),mk('school.example'),mk('team.example'),mk('obit.example'),mk('show.example')]},'Ruben Schmidt','Copsey',notes);
+ assert.ok(d&&d.images[0].link.includes('show.example'),'the fifth candidate is reached and verifies');
+ assert.ok(notes.some(l=>l.includes('advisor.example')&&l.includes('did not name both')),'rejections name their hosts now');
+ // Case-linked candidates jump the queue: the show page is checked
+ // first even when it is listed second.
+ const notes2=[];
+ const d2=await c.verifyCtxImages({images:[mk('advisor.example'),{src:'https://cdn.example/x.jpg',full:'https://cdn.example/x.jpg',link:'https://show.example/missing-misty-copsey',title:'Rheuban Schmidt',credit:'show.example'}]},'Ruben Schmidt','Copsey',notes2);
+ assert.ok(d2&&d2.images[0].link.includes('copsey'),'the case-linked candidate verifies');
+ assert.equal(notes2.filter(l=>l.includes('did not name both')).length,0,'and it was checked before the stranger');
+});
