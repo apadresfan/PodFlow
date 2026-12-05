@@ -376,9 +376,10 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v7')||'{}')}catch{assocCache={}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v8')||'{}')}catch{assocCache={}}
 let assocDebug={id:null,lines:[]};
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v7',JSON.stringify(assocCache))}catch{}}
+const photoDebug={};
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v8',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
@@ -450,6 +451,39 @@ const ASSOC_FIRSTNAME_STOP=new Set(['sergeant','sheriff','officer','detective','
 // Links out of the result listings that talk about the first name AND the
 // main person — the articles worth opening when the listings themselves
 // never print the surname.
+function assocArticleImages(html,pageUrl,name){
+ // Photos embedded in a case article whose own alt text, title or figure
+ // caption names this person are case-verified by construction: they sit
+ // inside case coverage, labeled with the person's name. (Added after
+ // source-page verification proved too fragile on its own: news sites
+ // bot-wall the fetches, and even Diana Smith lost her photos.)
+ const first=name.split(' ')[0].toLowerCase(),sur=name.split(' ').pop().toLowerCase();
+ const named=txt=>assocPairs(String(txt||'').replace(/<[^>]+>/g,' ')).some(pr=>nearName(pr.first.toLowerCase(),first)&&nearName(pr.sur,sur));
+ const out=[];const seen=new Set();
+ const take=(tag,ok)=>{
+  if(!ok)return;
+  const m=tag.match(/(?:data-src|src)\s*=\s*"([^"]+)"/i)||tag.match(/(?:data-src|src)\s*=\s*'([^']+)'/i);
+  if(!m)return;
+  let u='';try{u=new URL(m[1],pageUrl).href}catch{return}
+  if(!u.startsWith('https://')||seen.has(u))return;
+  if(/logo|icon|sprite|avatar|emoji|pixel|blank\.gif/i.test(u))return;
+  seen.add(u);
+  let host='';try{host=new URL(pageUrl).hostname.replace(/^www\./,'')}catch{}
+  out.push({src:u,full:u,link:pageUrl,title:name,credit:host});
+ };
+ for(const f of String(html||'').match(/<figure[\s\S]*?<\/figure>/gi)||[]){
+  const img=f.match(/<img[^>]+>/i);
+  if(img)take(img[0],named(f));
+  if(out.length>=4)return out;
+ }
+ for(const tag of String(html||'').match(/<img[^>]+>/gi)||[]){
+  const alt=(tag.match(/alt\s*=\s*"([^"]*)"/i)||tag.match(/alt\s*=\s*'([^']*)'/i)||[])[1]||'';
+  const ttl=(tag.match(/title\s*=\s*"([^"]*)"/i)||[])[1]||'';
+  take(tag,named(alt)||named(ttl));
+  if(out.length>=4)break;
+ }
+ return out;
+}
 function assocArticleLinks(html,firstName,surname){
  const raw=String(html||'');
  const parts=raw.split(/<li[^>]+class="[^"]*b_algo[^"]*"/i);
@@ -536,10 +570,13 @@ async function resolveAssociations(items,id){
   if(total<5)continue;
   const rep=group.slice().sort((a,b)=>b.times.length-a.times.length)[0];
   const cacheKey=(primary+'|'+rep.key).toLowerCase();
-  let full=cacheKey in assocCache?assocCache[cacheKey]:undefined;
+  const cachedEntry=cacheKey in assocCache?assocCache[cacheKey]:undefined;
+  let full=cachedEntry===undefined?undefined:(typeof cachedEntry==='string'?cachedEntry:(cachedEntry?.n??null));
+  let itemPhotos=(cachedEntry&&typeof cachedEntry==='object'&&Array.isArray(cachedEntry.p))?cachedEntry.p:[];
   if(full===undefined){
    full=null;
    const notes=[];
+   let photos=[];
    try{
     const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
     // Try a small ladder of phrasings on two engines, each judged by the
@@ -548,7 +585,7 @@ async function resolveAssociations(items,id){
     const queries=['"'+primary+'" '+rep.name,rep.name+' '+primary,rep.name+' '+primary.split(' ').pop()];
     const surname=primary.split(' ').pop();
     const sightings=new Map();
-    const articleLinks=[];const seenLinks=new Set();
+    const articleLinks=[];const seenLinks=new Set();const fetchedArts=[];
     const addLink=u=>{if(u&&!seenLinks.has(u)){seenLinks.add(u);articleLinks.push(u)}};
     const scan=(blocks,engine)=>{
      const r=assocScanBlocks(blocks,rep.name,primary);
@@ -577,6 +614,7 @@ async function resolveAssociations(items,id){
      for(const u of articleLinks.slice(0,3)){
       try{
        const r=await http.get({url:u,headers});opened++;
+       fetchedArts.push({u,html:String(r?.data||'')});
        const sc=assocScanArticle(String(r?.data||''),rep.name,primary);
        if(sc.best&&(!bestArt||sc.best.n>bestArt.n))bestArt=sc.best;
        if(sc.name){full=sc.name;notes.push('resolved from a linked article');break}
@@ -589,8 +627,18 @@ async function resolveAssociations(items,id){
      }
      if(!full)notes.push('articles: '+opened+' opened'+(bestArt?', best "'+bestArt.name+'" x'+bestArt.n:''));
     }
+    if(full){
+     for(const a of fetchedArts){photos=assocArticleImages(a.html,a.u,full);if(photos.length)break}
+     if(!photos.length){
+      for(const u of articleLinks.filter(x=>!fetchedArts.some(a=>a.u===x)).slice(0,2)){
+       try{const r=await http.get({url:u,headers});photos=assocArticleImages(String(r?.data||''),u,full);if(photos.length)break}catch{}
+      }
+     }
+     if(photos.length)notes.push('harvested '+photos.length+' captioned photo(s) from case articles');
+    }
    }catch{notes.push('a search step failed')}
-   assocCache[cacheKey]=full;saveAssocCache();
+   itemPhotos=photos;
+   assocCache[cacheKey]={n:full,p:itemPhotos};saveAssocCache();
    runLines.push(rep.name+': '+(full?'resolved to '+full:'no match')+' — '+notes.join('; '));
   }else{
    runLines.push(rep.name+': '+(full?'cached resolution to '+full:'cached miss'));
@@ -607,7 +655,7 @@ async function resolveAssociations(items,id){
   if(!full||out.some(x=>x.key===full.toLowerCase()))continue;
   const times=group.flatMap(x=>x.times).sort((a,b)=>a-b);
   out=out.filter(x=>!group.includes(x));
-  out.push({name:full,key:full.toLowerCase(),times,via:rep.name,assoc:primary});
+  out.push({name:full,key:full.toLowerCase(),times,via:rep.name,assoc:primary,...(itemPhotos.length?{photos:itemPhotos}:{})});
   // Apply the rename to the caller's list right away, so a name resolved
   // mid-playback takes effect at its next mention instead of waiting for
   // the whole pass (later candidates can take minutes of fetching).
@@ -618,7 +666,7 @@ async function resolveAssociations(items,id){
  publish();
  return out;
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v10')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v11')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
 function mugshotHit(im){return MUGSHOT_RE.test(((im.title||'')+' '+(im.link||'')+' '+(im.full||'')).toLowerCase())}
 function otherNameIn(title,name){
@@ -715,7 +763,7 @@ async function imageLookup(name,allowMug=false,q=''){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v10',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v11',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name,loose=false,allowMug=false,q=''){
@@ -801,7 +849,7 @@ async function newsImageLookup(name,allowMug=false,q=''){
   }
  }catch{}
  imgCache[cacheKey]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v10',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v11',JSON.stringify(imgCache))}catch{}
  return out;
 }
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
@@ -839,28 +887,30 @@ function ensureMention(it){
   try{
    const kind=await mentionKind(it.name);
    if(!mentionGateOk(kind,it.name)){mentionState.resolved.set(it.key,{rejected:true});return}
-   const data=await lookupMentionPhotos(it.name,kind,it.assoc?it.assoc.split(' ').pop():'');
+   const data=it.photos?.length?{images:it.photos}:await lookupMentionPhotos(it.name,kind,it.assoc?it.assoc.split(' ').pop():'');
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
  })();
 }
 function mentionGateOk(kind,name){return kind==='person'||kind==='place'||(kind==='unknown'&&String(name).includes(' '))}
-async function verifyCtxImages(data,name,ctxSurname){
+async function verifyCtxImages(data,name,ctxSurname,notes=[]){
  // For a name the app resolved by association, a photo counts only if
- // its source page is about the case: the page must name the person
- // (spelling variants included) in a text that also names the primary
- // person. Professional-profile pages of same-named strangers never do.
+ // its source page is about the case: the page text must name both the
+ // primary person and this person's surname, as plain words.
+ // Professional-profile pages of same-named strangers never mention the
+ // primary. (The first version demanded a full name-pair scan of the
+ // page and rejected everything, Diana Smith included.)
  const http=window.Capacitor?.Plugins?.CapacitorHttp;
  if(!http||!data?.images?.length)return null;
- const first=name.split(' ')[0],sur=name.split(' ').pop().toLowerCase();
+ const sur=name.split(' ').pop().toLowerCase(),ctxLc=ctxSurname.toLowerCase();
  for(const im of data.images.slice(0,3)){
-  if(!im.link)continue;
+  if(!im.link){notes.push('a candidate had no source page');continue}
   let html='';
-  try{const r=await http.get({url:im.link,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'}});html=String(r.data||'')}catch{continue}
-  if(html.length<80)continue;
-  const sc=assocScanArticle(html,first,ctxSurname);
-  if(sc.best&&nearName(sc.best.name.split(' ').pop().toLowerCase(),sur))return {images:[im]};
+  try{const r=await http.get({url:im.link,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'}});html=String(r.data||'')}catch{notes.push('a candidate’s page could not be loaded');continue}
+  const flat=html.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').toLowerCase();
+  if(flat.includes(sur)&&flat.includes(ctxLc)){notes.push('a candidate’s page names both the person and '+ctxSurname+' — verified');return {images:[im]}}
+  notes.push('a candidate’s page did not name both — rejected');
  }
  return null;
 }
@@ -879,9 +929,17 @@ async function lookupMentionPhotos(name,kind,ctx=''){
   // there is no photo: an unverified same-named stranger (a financial
   // advisor on 4.0.83, a researcher on 4.0.84) is worse than none, so
   // the plain passes below are NOT used for resolved names.
+  const notes=[];
   d=await chain(name+' '+ctx,false);
-  if(d)d=await verifyCtxImages(d,name,ctx);
-  if(!d){d=await chain(name+' '+ctx,true);if(d)d=await verifyCtxImages(d,name,ctx)}
+  notes.push('context search (clean): '+(d?d.images.length+' candidate(s)':'nothing'));
+  if(d)d=await verifyCtxImages(d,name,ctx,notes);
+  if(!d){
+   d=await chain(name+' '+ctx,true);
+   notes.push('context search (booking-photo pass): '+(d?d.images.length+' candidate(s)':'nothing'));
+   if(d)d=await verifyCtxImages(d,name,ctx,notes);
+  }
+  notes.push(d?'showing the verified photo':'no verified photo');
+  photoDebug[name]=notes;
   return d;
  }
  d=await chain('',false);
@@ -944,6 +1002,8 @@ async function mentionReport(){
   out.push(it.name+(it.via?' [resolved from "'+it.via+'"]':'')+' \u2014 mentioned '+it.times.length+'\u00d7, first at '+fmt(it.times[0])+' \u2014 '+(kindCache[it.key]||'not classified')+' \u2014 '+status);
  }
  if(assocDebug.id===id&&assocDebug.lines.length){out.push('','Association checks:');for(const l of assocDebug.lines)out.push(l)}
+ const pres=mentionState.items.filter(i=>i.via&&photoDebug[i.name]);
+ if(pres.length){out.push('','Photo checks (resolved names):');for(const i of pres)out.push(i.name+': '+photoDebug[i.name].join('; '))}
  modal(`<h2>Popup report</h2><textarea readonly rows="14" style="width:100%;box-sizing:border-box;font-size:13px;user-select:text;-webkit-user-select:text">${esc(out.join('\n'))}</textarea><button onclick="closeModal()">Close</button>`);
 }
 function openPhotoLookup(){
@@ -1253,7 +1313,7 @@ async function renderMentionList(id){
   const datas=await Promise.all(batch.map(async it=>{
    const d=resolvedMap?.get(it.key);
    if(d&&!d.rejected)return d;
-   try{return await lookupMentionPhotos(it.name,await mentionKind(it.name),it.assoc?it.assoc.split(' ').pop():'')}catch{return null}
+   try{return it.photos?.length?{images:it.photos}:await lookupMentionPhotos(it.name,await mentionKind(it.name),it.assoc?it.assoc.split(' ').pop():'')}catch{return null}
   }));
   if(detailId!==id)return;
   batch.forEach((it,i)=>{if(rows.length<30)rows.push({name:it.name,times:it.times,images:datas[i]?.images||[]})});

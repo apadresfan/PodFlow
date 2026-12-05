@@ -840,3 +840,54 @@ test('resolved names show only case-verified photos',async()=>{
  const bad=await prof.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
  assert.equal(bad,null,'an unverifiable same-named stranger is not shown');
 });
+
+test('assocArticleImages harvests only photos captioned with the person',()=>{
+ const c=vm.createContext({URL});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const html='<figure><img src="/photos/ruben.jpg" alt="Ruben Schmidt booking photo"><figcaption>Ruben Schmidt</figcaption></figure>'
+  +'<img src="https://cdn.example/misty.jpg" alt="Misty Copsey">'
+  +'<img src="https://cdn.example/logo.png" alt="Ruben Schmidt logo">';
+ const got=c.assocArticleImages(html,'https://news.example/story','Ruben Schmidt');
+ assert.equal(got.length,1);
+ assert.equal(got[0].src,'https://news.example/photos/ruben.jpg');
+ assert.equal(got[0].credit,'news.example');
+});
+
+test('resolveAssociations harvests captioned photos and caches them',async()=>{
+ const c=vm.createContext({URL});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const serp='<ul><li class="b_algo"><h2><a href="https://news.example/story">Case story</a></h2><p>Ruben was at the fair. Misty Copsey vanished that night.</p></li></ul>';
+ const article='Ruben Schmidt denied it. Misty Copsey vanished. Ruben Schmidt called home. Ruben Schmidt left town.'
+  +'<figure><img src="/photos/ruben.jpg" alt="Ruben Schmidt"><figcaption>Ruben Schmidt</figcaption></figure>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?article:url.includes('duckduckgo')?'':serp})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=()=>[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out1=await c.resolveAssociations(items(),'ep1');
+ const r1=out1.find(i=>i.via==='Ruben');
+ assert.ok(r1&&r1.photos&&r1.photos.length===1,'the fresh resolution carries the harvested photo');
+ assert.equal(r1.photos[0].src,'https://news.example/photos/ruben.jpg');
+ const out2=await c.resolveAssociations(items(),'ep1');
+ const r2=out2.find(i=>i.via==='Ruben');
+ assert.ok(r2&&r2.photos&&r2.photos.length===1,'the cached resolution still carries it');
+});
+
+test('verification accepts a plain-words case page and records diagnostics',async()=>{
+ const c=vm.createContext({});
+ c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+ c.fetch=async()=>({json:async()=>({results:[]})});
+ const page='rubin schmidt was questioned by police. misty copsey vanished after the fair.';
+ const obj=(murl,t,pu)=>`{"murl":"${murl}","turl":"${murl}?th=1","t":"${t}","purl":"${pu}"}`;
+ const booking=obj('https://img.example/mug.jpg','Ruben Schmidt mugshot','https://blog.example/case-post');
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('blog.example')?page:url.includes('/images/')?booking:'<html></html>'})}}}};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const d=await c.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
+ assert.ok(d&&/mugshot/.test(d.images[0].title),'a lowercase case page verifies under the softened rule');
+ const dbg=vm.runInContext('photoDebug',c);
+ assert.ok(dbg['Ruben Schmidt']&&dbg['Ruben Schmidt'].some(l=>l.includes('verified')),'diagnostics were recorded');
+});
