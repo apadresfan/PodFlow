@@ -193,34 +193,6 @@ function nearName2(a,b){
  }
  return prev[b.length]<=2;
 }
-// Three-edit tolerance, same shape as nearName2. Used ONLY when the first
-// name already anchors the match: "Misty Kopsie" in a transcript vs "Misty
-// Copsey" in the title is three edits on the surname (k->c, i->e, e->y),
-// so the two-edit rule misses it by one letter.
-function nearName3(a,b){
- if(a===b)return true;
- if(a.length<4||b.length<4)return false;
- let prev=Array.from({length:b.length+1},(_,j)=>j);
- for(let i=1;i<=a.length;i++){
-  const cur=[i];
-  for(let j=1;j<=b.length;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
-  prev=cur;
- }
- return prev[b.length]<=3;
-}
-// True when the first name matches under the one-edit rule and every word
-// is within three edits: the first name is the anchor, the surname may be
-// badly garbled. Used for title names and for the spelling-repair pass.
-function anchoredNameMatch(aw,bw){
- if(aw.length!==bw.length||!aw.length)return false;
- return nearName(aw[0],bw[0])&&aw.every((w,k)=>nearName3(w,bw[k]));
-}
-// Title-twin test: either every word is within two edits, or the first
-// name anchors a three-edit surname.
-function titleTwinMatch(aw,bw){
- if(aw.length!==bw.length)return false;
- return aw.every((w,k)=>nearName2(w,bw[k]))||anchoredNameMatch(aw,bw);
-}
 // Three-edit tolerance for a SURNAME, used only when the first name already
 // matches an authoritative spelling exactly: "Misty Kopsie" in a transcript
 // vs "Misty Copsey" in the episode title is a three-edit garble (k for c,
@@ -633,7 +605,7 @@ function updateMentionCard(){
  setMentionArt({id,stamp:cur.it.key+':'+cur.latest,src:im.src,name:cur.it.name,credit:im.credit||'Openverse'});
 }
 let mentionArt=null;
-function mentionArtHTML(){const a=mentionArt;return `<img class="art" src="${esc(a.src)}" alt="" onerror="mentionImgError()"><div class="mention-art-cap"><b>${esc(a.name)}</b><span>Photo: ${esc(a.credit||'Openverse')}</span></div>`}
+function mentionArtHTML(){const a=mentionArt;return `<div class="mention-art-wrap"><img class="mention-art-bg" src="${esc(a.src)}" alt="" onerror="this.remove()"><img class="mention-art-img" src="${esc(a.src)}" alt="" onerror="mentionImgError()"><div class="mention-art-cap"><b>${esc(a.name)}</b><span>Photo: ${esc(a.credit||'Openverse')}</span></div></div>`}
 function mentionImgError(){
  if(!mentionArt)return;
  const key=mentionArt.stamp.slice(0,mentionArt.stamp.lastIndexOf(':'));

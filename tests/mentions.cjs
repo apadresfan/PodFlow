@@ -520,3 +520,18 @@ test('anchoredMentions folds a three-edit surname garble when the first name mat
  assert.deepEqual(JSON.parse(JSON.stringify(misty.times)),[99,150],'her mention times merge under the correct spelling');
  assert.ok(items.some(i=>i.name==='Misty Smith'),'a different person with the same first name is not folded in');
 });
+
+test('mention artwork shows the whole photo (contain) over a blurred fill',()=>{
+ const c=vm.createContext({});
+ c.mentionState={resolved:new Map(),pending:new Set()};c.S={episodes:{},current:null};c.renderFullPlayer=()=>{};c.updateMentionCard=()=>{};c.esc=s=>s;
+ vm.runInContext(source.slice(source.indexOf('let mentionArt=null;'),source.indexOf('function dismissMention')),c);
+ c.setMentionArt({id:'ep1',stamp:'misty copsey:99',src:'wide.jpg',name:'Misty Copsey',credit:'News'});
+ const html=c.mentionArtHTML();
+ assert.ok(html.includes('mention-art-bg'),'a blurred backdrop layer is rendered');
+ assert.ok(html.includes('mention-art-img'),'the main photo layer is rendered');
+ assert.ok(html.includes('mentionImgError()'),'the broken-photo guard stays wired');
+ assert.ok(html.includes('Misty Copsey'),'the caption still names the person');
+ const css=fs.readFileSync(__dirname+'/../index.html','utf8');
+ assert.ok(css.includes('.mention-art-img{')&&css.includes('object-fit:contain'),'the main photo fits whole inside the square — no cropping');
+ assert.ok(css.includes('.mention-art-bg{')&&css.includes('blur('),'the backdrop is the same photo, blurred');
+});
