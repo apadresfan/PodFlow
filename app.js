@@ -618,7 +618,7 @@ async function resolveAssociations(items,id){
  publish();
  return out;
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v9')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v10')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
 function mugshotHit(im){return MUGSHOT_RE.test(((im.title||'')+' '+(im.link||'')+' '+(im.full||'')).toLowerCase())}
 function otherNameIn(title,name){
@@ -715,7 +715,7 @@ async function imageLookup(name,allowMug=false,q=''){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v9',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v10',JSON.stringify(imgCache))}catch{}
  return out;
 }
 async function bingImageLookup(name,loose=false,allowMug=false,q=''){
@@ -801,7 +801,7 @@ async function newsImageLookup(name,allowMug=false,q=''){
   }
  }catch{}
  imgCache[cacheKey]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v9',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v10',JSON.stringify(imgCache))}catch{}
  return out;
 }
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
@@ -846,6 +846,24 @@ function ensureMention(it){
  })();
 }
 function mentionGateOk(kind,name){return kind==='person'||kind==='place'||(kind==='unknown'&&String(name).includes(' '))}
+async function verifyCtxImages(data,name,ctxSurname){
+ // For a name the app resolved by association, a photo counts only if
+ // its source page is about the case: the page must name the person
+ // (spelling variants included) in a text that also names the primary
+ // person. Professional-profile pages of same-named strangers never do.
+ const http=window.Capacitor?.Plugins?.CapacitorHttp;
+ if(!http||!data?.images?.length)return null;
+ const first=name.split(' ')[0],sur=name.split(' ').pop().toLowerCase();
+ for(const im of data.images.slice(0,3)){
+  if(!im.link)continue;
+  let html='';
+  try{const r=await http.get({url:im.link,headers:{'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15'}});html=String(r.data||'')}catch{continue}
+  if(html.length<80)continue;
+  const sc=assocScanArticle(html,first,ctxSurname);
+  if(sc.best&&nearName(sc.best.name.split(' ').pop().toLowerCase(),sur))return {images:[im]};
+ }
+ return null;
+}
 async function lookupMentionPhotos(name,kind,ctx=''){
  const chain=async(q,mug)=>{
   let d;
@@ -856,12 +874,17 @@ async function lookupMentionPhotos(name,kind,ctx=''){
  let d=null;
  if(ctx){
   // A name the app resolved by association is searched with the case
-  // context first ("Ruben Schmidt Copsey"), so coverage of the case —
-  // including his booking photo — outranks a same-named stranger.
+  // context first ("Ruben Schmidt Copsey"), and every candidate must
+  // verify against its source page (verifyCtxImages). If none does,
+  // there is no photo: an unverified same-named stranger (a financial
+  // advisor on 4.0.83, a researcher on 4.0.84) is worse than none, so
+  // the plain passes below are NOT used for resolved names.
   d=await chain(name+' '+ctx,false);
-  if(!d)d=await chain(name+' '+ctx,true);
+  if(d)d=await verifyCtxImages(d,name,ctx);
+  if(!d){d=await chain(name+' '+ctx,true);if(d)d=await verifyCtxImages(d,name,ctx)}
+  return d;
  }
- if(!d)d=await chain('',false);
+ d=await chain('',false);
  // Nothing clean anywhere: run the chain once more allowing booking
  // photos that name this person and nobody else (see rankMentionImages).
  if(!d)d=await chain('',true);

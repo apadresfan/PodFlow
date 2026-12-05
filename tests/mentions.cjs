@@ -804,12 +804,39 @@ test('lookupMentionPhotos searches resolved names with case context first',async
  const obj=(murl,t,pu)=>`{"murl":"${murl}","turl":"${murl}?th=1","t":"${t}","purl":"${pu}"}`;
  const advisor=obj('https://img.example/advisor.jpg','Rueben Schmidt financial advisor','https://advisor.rbcfinancialplanning.com/team');
  const booking=obj('https://img.example/mug.jpg','Ruben Schmidt mugshot','https://news.example/ruben-story');
- c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:!url.includes('/images/')?'<html></html>':(url.includes('Copsey')?booking:advisor)})}}}};
+ const casePage='The Misty Copsey case. Ruben Schmidt was questioned by police in Puyallup. Ruben Schmidt lived near the fairgrounds when Misty Copsey vanished.';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:!url.includes('/images/')?casePage:(url.includes('Copsey')?booking:advisor)})}}}};
  vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
  vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
  vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
  const withCtx=await c.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
  assert.ok(withCtx&&/mugshot/.test(withCtx.images[0].title),'with context, the case’s booking photo wins');
  const plain=await c.lookupMentionPhotos('Ruben Schmidt','unknown');
  assert.ok(plain&&/advisor/.test(plain.images[0].title),'without context, the old plain-search behavior remains as fallback');
+});
+
+test('resolved names show only case-verified photos',async()=>{
+ const setup=(imagesJson)=>{
+  const c=vm.createContext({});
+  c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+  c.fetch=async()=>({json:async()=>({results:[]})});
+  const casePage='<html><body>The Misty Copsey case files. Ruben Schmidt was questioned by police. A photo of Ruben Schmidt from 1992. Misty Copsey vanished after the fair.</body></html>';
+  c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?casePage:url.includes('/images/')?imagesJson:'<html></html>'})}}}};
+  vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+  vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+  vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+  vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+  return c;
+ };
+ const obj=(murl,t,pu)=>`{"murl":"${murl}","turl":"${murl}?th=1","t":"${t}","purl":"${pu}"}`;
+ // The booking photo sits on a case page: it verifies and is shown.
+ const booking=setup(obj('https://img.example/mug.jpg','Ruben Schmidt mugshot','https://news.example/ruben-story'));
+ const good=await booking.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
+ assert.ok(good&&/mugshot/.test(good.images[0].title),'a photo from a case page verifies');
+ // The researcher's headshot: its page never mentions the case, and
+ // there is no unverified fallback for a resolved name.
+ const prof=setup(obj('https://img.example/prof.jpg','Ruben Schmidt researcher profile','https://www.researchgate.net/profile/ruben-schmidt'));
+ const bad=await prof.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
+ assert.equal(bad,null,'an unverifiable same-named stranger is not shown');
 });
