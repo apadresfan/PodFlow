@@ -162,35 +162,48 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  }
  @available(iOS 26, *)
  private func runAppleTranscription(_ url: URL) async throws -> (Double,[[String:Any]]) {
-  let transcriber=SpeechTranscriber(locale:Locale(identifier:"en-US"),transcriptionOptions:[],reportingOptions:[],attributeOptions:[.audioTimeRange])
-  if let request=try await AssetInventory.assetInstallationRequest(supporting:[transcriber]){try await request.downloadAndInstall()}
+  let locale=Locale(identifier:"en-US")
+  let transcriber=SpeechTranscriber(locale:locale,transcriptionOptions:[],reportingOptions:[],attributeOptions:[.audioTimeRange])
+  let installRequest=try await AssetInventory.assetInstallationRequest(supporting:[transcriber])
+  if let installRequest{try await installRequest.downloadAndInstall()}
   let asset=AVURLAsset(url:url)
   let dur=try await asset.load(.duration).seconds
   let analyzer=SpeechAnalyzer(modules:[transcriber])
-  let emitProgress:(Double)->Void={sec in DispatchQueue.main.async{self.notifyListeners("speechProgress",data:["seconds":sec])}}
-  let collector=Task{() throws -> [[String:Any]] in
-   var rows:[[String:Any]]=[]
-   for try await result in transcriber.results{
-    guard result.isFinal else{continue}
-    let text=String(result.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
-    if text.isEmpty{continue}
-    var start:Double?=nil;var end:Double=0
-    for run in result.text.runs{
-     if let r=run[SpeechTranscriber.AudioTimeRangeAttribute.self]{
-      let a=r.start.seconds,b=r.end.seconds
-      if a.isFinite&&(start==nil||a<start!){start=a}
-      if b.isFinite&&b>end{end=b}
-     }
-    }
-    guard let st=start,end>st else{continue}
-    rows.append(["t":st,"end":end,"text":text])
-    emitProgress(end)
-   }
-   return rows
-  }
-  if let last=try await analyzer.analyzeSequence(from:url){try await analyzer.finalizeAndFinish(through:last)}
+  let collector=Task{try await self.collectSpeechLines(transcriber)}
+  let lastSample=try await analyzer.analyzeSequence(from:url)
+  if let lastSample{try await analyzer.finalizeAndFinish(through:lastSample)}
   let rows=try await collector.value
-  return (dur.isFinite ? dur : (rows.last?["end"] as? Double ?? 0),rows)
+  var total=dur
+  if !total.isFinite,let lastRow=rows.last,let lastEnd=lastRow["end"] as? Double{total=lastEnd}
+  return (total,rows)
+ }
+ @available(iOS 26, *)
+ private func collectSpeechLines(_ transcriber: SpeechTranscriber) async throws -> [[String:Any]] {
+  var rows:[[String:Any]]=[]
+  for try await result in transcriber.results{
+   if !result.isFinal{continue}
+   if let line=self.speechLine(from:result){rows.append(line)}
+  }
+  return rows
+ }
+ @available(iOS 26, *)
+ private func speechLine(from result: SpeechTranscriber.Result) -> [String:Any]? {
+  let text: String=String(result.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
+  if text.isEmpty{return nil}
+  var start: Double?=nil
+  var end: Double=0
+  for run in result.text.runs{
+   let range: CMTimeRange?=run[SpeechTranscriber.AudioTimeRangeAttribute.self]
+   if let range{
+    let a: Double=range.start.seconds
+    let b: Double=range.end.seconds
+    if a.isFinite&&(start==nil||a<start!){start=a}
+    if b.isFinite&&b>end{end=b}
+   }
+  }
+  guard let st=start,end>st else{return nil}
+  let line: [String:Any]=["t":st,"end":end,"text":text]
+  return line
  }
  @objc func beginFile(_ call: CAPPluginCall){main{do{try self.fileHandle?.close();if let old=self.tempFile,old != self.activeFile{try? FileManager.default.removeItem(at:old)};let ext=call.getString("ext") ?? "mp3";let safe=["mp3","m4a","aac","wav","mp4","ogg"].contains(ext) ? ext:"mp3";let u=FileManager.default.temporaryDirectory.appendingPathComponent("podflow-"+UUID().uuidString+"."+safe);FileManager.default.createFile(atPath:u.path,contents:nil);self.tempFile=u;self.fileHandle=try FileHandle(forWritingTo:u);call.resolve()}catch{call.reject(error.localizedDescription)}}}
  @objc func appendFile(_ call: CAPPluginCall){main{do{guard let s=call.getString("data"),let d=Data(base64Encoded:s),let f=self.fileHandle else{call.reject("Missing file data");return};try f.write(contentsOf:d);call.resolve()}catch{call.reject(error.localizedDescription)}}}
