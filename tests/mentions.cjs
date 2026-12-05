@@ -562,20 +562,37 @@ test('extractMentions folds an apostrophe-less possessive into the bare name',()
  assert.deepEqual(ruben.times,[10,20,30,40],'the glued mentions move to Ruben');
 });
 
-test('assocCandidatesFromText requires repetition and a link to the main person',()=>{
+test('assocCandidatesFromBlocks requires two listings and a same-listing link to the main person',()=>{
  const c=vm.createContext({});
  vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
  vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
- const page='<div>Ruben Schmidt was questioned in the Copsey case.</div><div>Where is Ruben Schmidt now? The disappearance of Misty Copsey still haunts Puyallup.</div><div>Ruben Diaz won the local raffle on Saturday.</div><div>Photos of Ruben Schmidt from the nineties.</div>';
- assert.equal(c.assocCandidatesFromText(page,'Ruben','Misty Copsey'),'Ruben Schmidt');
- assert.equal(c.assocCandidatesFromText('<div>Ruben Diaz met Ruben Diaz at lunch.</div>','Ruben','Misty Copsey'),null,'no link to the main person: no resolution');
- assert.equal(c.assocCandidatesFromText('<div>Ruben Schmidt</div>','Ruben','Misty Copsey'),null,'a single passing mention is not enough');
+ const blocks=[
+  'Ruben Schmidt was questioned in the Copsey case in Puyallup.',
+  'Where is Ruben Schmidt now? The disappearance of Misty Copsey still haunts the town.',
+  'Photos of Ruben Schmidt from the nineties.',
+  'Ruben Diaz won the local raffle on Saturday.',
+ ];
+ assert.equal(c.assocCandidatesFromBlocks(blocks,'Ruben','Misty Copsey'),'Ruben Schmidt');
+ assert.equal(c.assocCandidatesFromBlocks(['Ruben Diaz met Ruben Diaz at lunch.'],'Ruben','Misty Copsey'),null,'one listing is not enough');
+ assert.equal(c.assocCandidatesFromBlocks(['Ruben Schmidt did it.','Ruben Schmidt again.'],'Ruben','Misty Copsey'),null,'no listing links him to the main person: no resolution');
+ // The 4.0.78 failure, replayed: sports headlines about a different Ruben
+ // elsewhere in the results must not win over the case listings.
+ const polluted=[
+  'Ruben Must Go: United boss under pressure after another defeat.',
+  'Ruben Must Win: the next three games decide his future.',
+  ...blocks,
+ ];
+ assert.equal(c.assocCandidatesFromBlocks(polluted,'Ruben','Misty Copsey'),'Ruben Schmidt','headline words never resolve');
+ const html='<ul><li class="b_algo"><h2>A</h2><p>'+blocks[0]+'</p></li><li class="b_algo"><h2>B</h2><p>'+blocks[1]+'</p></li></ul><div class="b_footer">Ruben Must Ruben Must</div>';
+ const parsed=c.assocResultBlocks(html);
+ assert.equal(parsed.length,2,'only real result listings are read');
+ assert.ok(!parsed.some(b=>b.includes('Ruben Must')),'page furniture is excluded');
 });
 
 test('resolveAssociations gives a heavily mentioned first name its full name',async()=>{
  const c=vm.createContext({});
  c.localStorage={getItem:()=>null,setItem:()=>{}};
- const page='<div>Ruben Schmidt was questioned in the Copsey case.</div><div>Where is Ruben Schmidt now? Misty Copsey vanished in 1992.</div><div>Photos of Ruben Schmidt from the nineties.</div>';
+ const page='<ul><li class="b_algo"><h2>Ruben Schmidt questioned</h2><p>Ruben Schmidt was questioned in the Copsey case in Puyallup.</p></li><li class="b_algo"><h2>Where is Ruben Schmidt now?</h2><p>Misty Copsey vanished in 1992 and Ruben Schmidt lived nearby.</p></li><li class="b_algo"><h2>Photos</h2><p>Photos of Ruben Schmidt from the nineties.</p></li></ul>';
  c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:page})}}}};
  c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
  vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);

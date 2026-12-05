@@ -376,27 +376,49 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v1')||'{}')}catch{assocCache={}}
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v1',JSON.stringify(assocCache))}catch{}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v2')||'{}')}catch{assocCache={}}
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v2',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
 // simply be the main person themselves.
-function assocCandidatesFromText(text,firstName,primary){
- const flat=String(text||'').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ');
+function assocResultBlocks(html){
+ const raw=String(html||'');
+ const parts=raw.split(/<li[^>]+class="[^"]*b_algo[^"]*"/i);
+ if(parts.length<2)return [];
+ return parts.slice(1).map(chunk=>{
+  const cut=chunk.search(/<\/li\s*>|<li[\s>]/i);
+  const seg=cut>0?chunk.slice(0,cut):chunk.slice(0,6000);
+  return seg.replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ').trim();
+ }).filter(Boolean);
+}
+const ASSOC_SURNAME_BLOCKLIST=new Set(['must','says','said','goes','going','gone','wins','won','gets','takes','makes','comes','gives','wants','needs','faces','claims','reveals','admits','calls','hits','dies','dead','alive','missing','found','lost','back','now','today','live','update','updates','latest','breaking','news','story','case','report','reports','video','videos','watch','photo','photos','official','exclusive']);
+// A full name for firstName is accepted only when it appears in at least
+// two DIFFERENT result listings, at least one of those listings also
+// names the episode's main person in the same listing, and the surname
+// is not the main person's own surname or an ordinary headline word.
+// (First version scanned the whole results page as one bag of text and
+// resolved Ruben to "Ruben Must" out of a sports headline module.)
+function assocCandidatesFromBlocks(blocks,firstName,primary){
  const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
- const counts=new Map();
- const re=/\b([A-Z][a-z]+)\s+([A-Z][a-z]+)/g;let m;
- while((m=re.exec(flat))){
-  if(!nearName(m[1].toLowerCase(),firstName.toLowerCase()))continue;
-  if(m[2].toLowerCase()===surname)continue;
-  const full=m[1]+' '+m[2];
-  const near=flat.slice(Math.max(0,m.index-300),m.index+300).toLowerCase().includes(surname);
-  const cur=counts.get(full)||{n:0,near:false};
-  cur.n++;cur.near=cur.near||near;counts.set(full,cur);
- }
+ const byName=new Map();
+ (blocks||[]).forEach((block,bi)=>{
+  const seenHere=new Set();
+  const re=/\b([A-Z][a-z]+)\s+([A-Z][a-z]+)/g;let m;
+  while((m=re.exec(block))){
+   if(!nearName(m[1].toLowerCase(),firstName.toLowerCase()))continue;
+   const sur=m[2].toLowerCase();
+   if(sur===surname||ASSOC_SURNAME_BLOCKLIST.has(sur))continue;
+   const full=m[1]+' '+m[2];
+   if(seenHere.has(full))continue;seenHere.add(full);
+   const cur=byName.get(full)||{blocks:new Set(),linked:false};
+   cur.blocks.add(bi);
+   if(block.toLowerCase().includes(surname))cur.linked=true;
+   byName.set(full,cur);
+  }
+ });
  let best=null;
- for(const [full,c] of counts)if(c.n>=2&&c.near&&(!best||c.n>best.n))best={name:full,n:c.n};
+ for(const [full,c] of byName)if(c.blocks.size>=2&&c.linked&&(!best||c.blocks.size>best.blocks.size))best={name:full,blocks:c.blocks};
  return best?.name||null;
 }
 // Give heavily mentioned first names their full name: when an episode
@@ -428,7 +450,7 @@ async function resolveAssociations(items,id){
    try{
     const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
     const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+primary+'" '+rep.name),headers});
-    full=assocCandidatesFromText(String(sr?.data||''),rep.name,primary);
+    full=assocCandidatesFromBlocks(assocResultBlocks(String(sr?.data||'')),rep.name,primary);
    }catch{}
    assocCache[cacheKey]=full;saveAssocCache();
   }
