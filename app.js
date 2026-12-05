@@ -376,8 +376,8 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v3')||'{}')}catch{assocCache={}}
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v3',JSON.stringify(assocCache))}catch{}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v4')||'{}')}catch{assocCache={}}
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v4',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
@@ -421,6 +421,48 @@ function assocCandidatesFromBlocks(blocks,firstName,primary){
  for(const [full,c] of byName)if(c.blocks.size>=2&&c.linked&&(!best||c.blocks.size>best.blocks.size))best={name:full,blocks:c.blocks};
  return best?.name||null;
 }
+// Titles and filler words are not first names, however often a transcript
+// repeats them ("Sergeant" resolved to a person in 4.0.80 testing).
+const ASSOC_FIRSTNAME_STOP=new Set(['sergeant','sheriff','officer','detective','captain','lieutenant','colonel','doctor','mister','chief','agent','judge','mayor','pastor','father','mother','sister','brother','listen','wait','someone','something','investigators','police','girl','boy','man','woman']);
+// Links out of the result listings that talk about the first name AND the
+// main person — the articles worth opening when the listings themselves
+// never print the surname.
+function assocArticleLinks(html,firstName,surname){
+ const raw=String(html||'');
+ const parts=raw.split(/<li[^>]+class="[^"]*b_algo[^"]*"/i);
+ if(parts.length<2)return [];
+ const out=[];
+ for(const chunk of parts.slice(1)){
+  const cut=chunk.search(/<\/li\s*>|<li[\s>]/i);
+  const seg=cut>0?chunk.slice(0,cut):chunk;
+  const text=seg.replace(/<[^>]+>/g,' ').toLowerCase();
+  if(!text.includes(firstName.toLowerCase())||!text.includes(String(surname||'').toLowerCase()))continue;
+  const m=seg.match(/<h2[^>]*>\s*<a[^>]+href="(https:[^"]+)"/i)||seg.match(/href="(https:[^"]+)"/i);
+  const u=m?.[1]?.replace(/&amp;/g,'&');
+  if(u&&!/bing\.com|microsoft\.com|msn\.com/.test(u))out.push(u);
+  if(out.length>=3)break;
+ }
+ return out;
+}
+// Scan one article's full text: the main person must be named in it, and
+// a full name for firstName must appear at least three times.
+function assocNameFromArticle(text,firstName,primary){
+ const flat=String(text||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ');
+ const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
+ if(!surname||!flat.toLowerCase().includes(surname))return null;
+ const counts=new Map();
+ const re=/\b([A-Z][a-z]+)\s+([A-Z][a-z]+)/g;let m;
+ while((m=re.exec(flat))){
+  if(!nearName(m[1].toLowerCase(),firstName.toLowerCase()))continue;
+  const sur=m[2].toLowerCase();
+  if(sur===surname||ASSOC_SURNAME_BLOCKLIST.has(sur))continue;
+  const full=m[1]+' '+m[2];
+  counts.set(full,(counts.get(full)||0)+1);
+ }
+ let best=null;
+ for(const [full,n] of counts)if(n>=3&&(!best||n>best.n))best={name:full,n};
+ return best?.name||null;
+}
 // Give heavily mentioned first names their full name: when an episode
 // only ever calls someone "Ruben" (5+ mentions, counting near-spellings),
 // search the web for that first name alongside the episode's main person
@@ -438,6 +480,7 @@ async function resolveAssociations(items,id){
  const done=new Set();
  for(const cand of out.filter(x=>!x.name.includes(' '))){
   if(done.has(cand.key))continue;
+  if(ASSOC_FIRSTNAME_STOP.has(cand.key))continue;
   const group=out.filter(x=>!x.name.includes(' ')&&nearName(x.key,cand.key));
   group.forEach(x=>done.add(x.key));
   const total=group.reduce((n,x)=>n+x.times.length,0);
@@ -453,10 +496,24 @@ async function resolveAssociations(items,id){
     // the quoted search in 4.0.79 testing; Ruben did not), so try a small
     // ladder of phrasings, each judged by the same strict listing rules.
     const queries=['"'+primary+'" '+rep.name,rep.name+' '+primary,rep.name+' '+primary.split(' ').pop()];
+    const pages=[];
     for(const q of queries){
      const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q),headers});
-     full=assocCandidatesFromBlocks(assocResultBlocks(String(sr?.data||'')),rep.name,primary);
+     const html=String(sr?.data||'');
+     pages.push(html);
+     full=assocCandidatesFromBlocks(assocResultBlocks(html),rep.name,primary);
      if(full)break;
+    }
+    if(!full){
+     // The listings are only teasers — the surname often lives in the
+     // articles behind them. Open the case-related ones (they mention
+     // the first name and the main person's surname) and scan the text.
+     const surname=primary.split(' ').pop();
+     const links=[];const seenLinks=new Set();
+     for(const html of pages)for(const u of assocArticleLinks(html,rep.name,surname)){if(!seenLinks.has(u)){seenLinks.add(u);links.push(u)}}
+     for(const u of links.slice(0,3)){
+      try{const r=await http.get({url:u,headers});full=assocNameFromArticle(String(r?.data||''),rep.name,primary);if(full)break}catch{}
+     }
     }
    }catch{}
    assocCache[cacheKey]=full;saveAssocCache();

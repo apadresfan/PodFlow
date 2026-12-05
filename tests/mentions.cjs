@@ -649,3 +649,43 @@ test('resolveAssociations tries another query phrasing when the first resolves n
  assert.ok(out.some(i=>i.name==='Ruben Schmidt'),'the second phrasing resolves him');
  assert.ok(calls>=2,'more than one phrasing was tried');
 });
+
+test('assocNameFromArticle and assocArticleLinks find the surname inside the articles',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const article='Ruben Schmidt was a regular at the fair. Police questioned Ruben Schmidt for hours. Misty Copsey vanished that night. Ruben Schmidt denied knowing her. Years later, Ruben Schmidt still lives in town.';
+ assert.equal(c.assocNameFromArticle(article,'Ruben','Misty Copsey'),'Ruben Schmidt');
+ assert.equal(c.assocNameFromArticle(article.replaceAll('Copsey','Smith'),'Ruben','Misty Copsey'),null,'the article must be about the main person');
+ assert.equal(c.assocNameFromArticle('Ruben Schmidt met Ruben Schmidt once. Copsey.','Ruben','Misty Copsey'),null,'two mentions are not enough in an article');
+ const serp='<ul><li class="b_algo"><h2><a href="https://news.example/case-story">Case update</a></h2><p>Ruben was questioned in the Copsey case.</p></li><li class="b_algo"><h2><a href="https://songs.example/misty">Misty the song</a></h2><p>Ruben Blades performs the classic.</p></li></ul>';
+ assert.equal(JSON.stringify(c.assocArticleLinks(serp,'Ruben','Copsey')),JSON.stringify(['https://news.example/case-story']),'only case-related listings are followed');
+});
+
+test('resolveAssociations follows article links when the listings never print the surname',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const serp='<ul><li class="b_algo"><h2><a href="https://news.example/case-story">Case update</a></h2><p>Ruben was questioned by police in the Copsey case.</p></li><li class="b_algo"><h2>Gallery</h2><p>Ruben Schmidt photo gallery from the fair days.</p></li></ul>';
+ const article='Ruben Schmidt was a regular at the fair. Police questioned Ruben Schmidt for hours. Misty Copsey vanished that night. Ruben Schmidt denied knowing her. Years later, Ruben Schmidt still lives in town.';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?article:serp})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ assert.ok(out.some(i=>i.name==='Ruben Schmidt'),'the article gives him his full name');
+});
+
+test('resolveAssociations never treats a title as a first name',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ let calls=0;
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>{calls++;return{data:''}}}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Sergeant',key:'sergeant',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ assert.ok(out.some(i=>i.name==='Sergeant'),'the title stays a title');
+ assert.equal(calls,0,'no search is wasted on it');
+});
