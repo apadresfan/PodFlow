@@ -770,6 +770,29 @@ function cancelTranscript(){const j=transcriptJob;if(j){j.cancelled=true;j.worke
 // diagnostics, older transcripts) treats it that way. A 30 s chunk counts
 // as covered only when BOTH of its 15 s halves are marked, so resuming a
 // transcript started by an older version never skips an untranscribed half.
+// Apple Speech (iOS 26, native app only): when the native engine is
+// available, a downloaded episode is transcribed by the system's
+// SpeechAnalyzer instead of the bundled Whisper engine — much faster,
+// and the model lives in a system process, so it cannot crowd the app
+// out of memory. Any failure returns null and the caller falls back to
+// the Whisper chunk loop unchanged.
+let appleSpeechDead=false;
+async function transcribeWithApple(id,blob){
+ const ns=window.PodFlowNativeSpeech;
+ if(!ns||!blob||appleSpeechDead)return null;
+ const avail=await ns.available().catch(()=>null);
+ if(!avail?.available)return null;
+ transcriptStatus(id,'Transcribing with Apple Speech…');
+ let url=null;
+ try{
+  url=await ns.writeFile(blob);
+  const res=await ns.transcribe(url,sec=>{transcriptStatus(id,'Transcribing with Apple Speech… '+fmt(sec))});
+  const lines=(res?.lines||[]).filter(l=>Number.isFinite(l?.t)&&l.text).map(l=>({t:Number(l.t),end:Number.isFinite(l.end)?Number(l.end):null,text:String(l.text)}));
+  if(!lines.length){appleSpeechDead=true;return null}
+  return {duration:Number(res.duration)||(lines.at(-1).end||lines.at(-1).t),lines};
+ }catch{appleSpeechDead=true;transcriptStatus(id,'Apple Speech could not transcribe this episode — using the built-in engine.');return null}
+ finally{if(url)ns.removeFile(url)}
+}
 function genChunkCovered(record,t,size,duration){
  const done=record.completedChunks||[];
  if(!done.includes(t))return false;
@@ -777,8 +800,9 @@ function genChunkCovered(record,t,size,duration){
 }
 async function generateTranscript(id,automatic=false,existing=null){if(transcriptJob){transcriptStatus(id,'Another transcription is running.');return}const e=S.episodes[id];if(!e)return;if(automatic&&S.current===id&&audio.src&&!audio.paused){adScanPending=true;transcriptStatus(id,'Analysis waits for a pause in playback, so listening is never interrupted.');return}if(!automatic&&!confirm('Generate an English AI transcript on this device? The speech model is built into the app. Keep PodFlow open; long episodes may exceed phone memory.'))return;
 const job={id,cancelled:false,record:existing?.source==='AI-generated'?existing:{source:'AI-generated',complete:false,lines:[],completedChunks:[]}};job.record.completedChunks??=[];transcriptJob=job;adStatus();drawTranscript(id,job.record);let ctx;
-try{transcriptStatus(id,'Reading episode audio…');let blob=await getBlob(id);const sourceKey=blob&&S.downloads[id]?String(S.downloads[id].date)+':'+blob.size:null;if(job.record.audioKey!==sourceKey){job.record.lines=[];job.record.completedChunks=[];job.record.complete=false;delete job.record.repairAttempts;delete job.record.repairSuccess;delete job.record.repairRetryCounts;delete job.record.boundaryRepairAttempted;delete job.record.semantic}job.record.audioKey=sourceKey;if(!blob){if(!e.url)throw Error('No audio available');const res=await fetch(e.url,{credentials:'omit'});if(!res.ok)throw Error('Audio unavailable');blob=await res.blob()}if(job.cancelled)throw Error('Cancelled');const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw Error('Audio decoding is unsupported');ctx=new AC({sampleRate:16000});const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());blob=null;if(S.settings.adSkip&&S.current===id&&sourceKey===playbackAudioKey)await loadUniversalProfile(id,job.record,decoded);if(S.settings.silenceTrim){const quiet=scanSilence(decoded);await putBlob('silence:'+id,{audioKey:sourceKey,ranges:quiet});if(S.current===id&&sourceKey&&sourceKey===playbackAudioKey){silenceEpisode=id;silenceRanges=quiet;drawSmartTimeline()}}const rate=decoded.sampleRate;const duration=decoded.duration;job.record.duration=duration;const channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));job.worker=new Worker('./transcribe-worker.js?v=16',{type:'module'});
-const nameDict=knownNames(id);
+try{transcriptStatus(id,'Reading episode audio…');let blob=await getBlob(id);const sourceKey=blob&&S.downloads[id]?String(S.downloads[id].date)+':'+blob.size:null;if(job.record.audioKey!==sourceKey){job.record.lines=[];job.record.completedChunks=[];job.record.complete=false;delete job.record.repairAttempts;delete job.record.repairSuccess;delete job.record.repairRetryCounts;delete job.record.boundaryRepairAttempted;delete job.record.semantic}job.record.audioKey=sourceKey;const nameDict=knownNames(id);if(!blob){if(!e.url)throw Error('No audio available');const res=await fetch(e.url,{credentials:'omit'});if(!res.ok)throw Error('Audio unavailable');blob=await res.blob()}let appleDone=false;
+try{const ar=await transcribeWithApple(id,blob);if(ar){job.record.duration=ar.duration;job.record.lines=ar.lines.map(l=>({...l,text:repairTranscriptText(l.text,nameDict)}));job.record.completedChunks=[];for(let t=0;t<ar.duration;t+=15)job.record.completedChunks.push(t);delete job.record.repairAttempts;delete job.record.repairSuccess;delete job.record.repairRetryCounts;delete job.record.boundaryRepairAttempted;delete job.record.semantic;appleDone=true;await putBlob(transcriptKey(id),job.record);transcriptStatus(id,'Transcribed with Apple Speech.')}}catch{}
+if(!appleDone){if(job.cancelled)throw Error('Cancelled');const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw Error('Audio decoding is unsupported');ctx=new AC({sampleRate:16000});const decoded=await ctx.decodeAudioData(await blob.arrayBuffer());blob=null;if(S.settings.adSkip&&S.current===id&&sourceKey===playbackAudioKey)await loadUniversalProfile(id,job.record,decoded);if(S.settings.silenceTrim){const quiet=scanSilence(decoded);await putBlob('silence:'+id,{audioKey:sourceKey,ranges:quiet});if(S.current===id&&sourceKey&&sourceKey===playbackAudioKey){silenceEpisode=id;silenceRanges=quiet;drawSmartTimeline()}}const rate=decoded.sampleRate;const duration=decoded.duration;job.record.duration=duration;const channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i));job.worker=new Worker('./transcribe-worker.js?v=16',{type:'module'});
 const checkedClosings=new Set();
 const chunkSize=30;let pending=Array.from({length:Math.ceil(duration/chunkSize)},(_,i)=>i*chunkSize).filter(t=>!genChunkCovered(job.record,t,chunkSize,duration));if(!job.record.completedChunks.length)job.record.lines=[];while(pending.length){if(job.cancelled)throw Error('Cancelled');while(!job.cancelled&&S.current===id&&audio.src&&!audio.paused){transcriptStatus(id,'Analysis paused while you listen — it resumes when playback pauses.');await new Promise(r=>setTimeout(r,2000))}if(job.cancelled)throw Error('Cancelled');const playhead=S.current===id?audio.currentTime:0;const target=Math.floor(playhead/chunkSize)*chunkSize;let index=pending.indexOf(target);if(index<0){index=pending.findIndex(t=>t>=target);if(index<0)index=0}if(adPreflight===id){index=0}else if(S.settings.adSkip&&S.current===id){const ahead=pending.findIndex(t=>t>=Math.max(0,target-30));if(ahead>=0)index=ahead}const start=pending.splice(index,1)[0];const end=Math.min(duration,start+chunkSize+3);const samples=new Float32Array(Math.ceil((end-start)*16000));for(let i=0;i<samples.length;i++){const pos=Math.min(decoded.length-1,Math.floor((start+i/16000)*rate));let v=0;for(const ch of channels)v+=ch[pos];samples[i]=v/channels.length}transcriptStatus(id,'Transcribing '+fmt(start)+' of '+fmt(duration)+'…');const lines=await new Promise((resolve,reject)=>{job.reject=reject;job.worker.onmessage=({data})=>{if(data.status)transcriptStatus(id,data.status);else if(data.error)reject(Error(data.error));else resolve(data.lines)};job.worker.onerror=()=>reject(Error('Speech model could not start'));job.worker.postMessage({samples,offset:start},[samples.buffer])});job.record.lines.push(...lines.filter(l=>l.text&&(start+chunkSize>=duration||l.t<start+chunkSize)).map(l=>({...l,text:repairTranscriptText(l.text,nameDict)})));job.record.lines.sort((a,b)=>a.t-b.t);job.record.completedChunks.push(start);const halfMark=start+chunkSize/2;if(halfMark<duration&&!job.record.completedChunks.includes(halfMark))job.record.completedChunks.push(halfMark);await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip&&S.current===id){
  setAdRecord(id,job.record);
@@ -803,7 +827,7 @@ const chunkSize=30;let pending=Array.from({length:Math.ceil(duration/chunkSize)}
  }
 }
 drawTranscript(id,job.record)}
-job.record.complete=true;invalidateMentions(id);await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip)setAdRecord(id,job.record);checkOffline();transcriptStatus(id,'AI transcript complete. Review for accuracy.');toast('Transcript ready');
+}job.record.complete=true;invalidateMentions(id);await putBlob(transcriptKey(id),job.record);if(S.settings.adSkip)setAdRecord(id,job.record);checkOffline();transcriptStatus(id,'AI transcript complete. Review for accuracy.');toast('Transcript ready');
 }catch(err){if(S.current===id){adAnalysisStatus=job.cancelled?'Analysis cancelled':'Analysis failed: '+(err.message||err);adStatus()}transcriptStatus(id,job.cancelled?'Cancelled. Completed portions are saved.':'Transcription failed: '+(err.message||err)+'. Try a downloaded episode or a computer.');toast(job.cancelled?'Transcription cancelled':'Transcription could not finish')}finally{job.worker?.terminate();if(ctx)try{await ctx.close()}catch{}transcriptJob=null;if(job.record.complete&&S.current===id&&S.settings.adSkip)analyzeCompletedRecord(id,job.record);if(adPreflight===id)adPreflight=null;drawTranscript(id,job.record);adStatus();if(adScanPending){adScanPending=false;if(S.settings.adSkip)autoPrepareAds(S.current)}prepQueue()}}
 
 function playbackBusy(id){return S.current===id&&!!audio.src&&!audio.paused}

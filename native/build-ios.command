@@ -42,6 +42,7 @@ if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST" | grep -q 'a
 fi
 /usr/libexec/PlistBuddy -c "Set :NSLocationWhenInUseUsageDescription PodFlow uses speed while open and charging to activate driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string PodFlow uses speed while open and charging to activate driving mode." "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :NSLocationAlwaysAndWhenInUseUsageDescription PodFlow requests location only while the app is in use for driving mode." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSLocationAlwaysAndWhenInUseUsageDescription string PodFlow requests location only while the app is in use for driving mode." "$PLIST"
+/usr/libexec/PlistBuddy -c "Set :NSSpeechRecognitionUsageDescription PodFlow transcribes downloaded episodes on this device to find commercials, show who is mentioned, and build transcripts. Audio never leaves your iPhone." "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string PodFlow transcribes downloaded episodes on this device to find commercials, show who is mentioned, and build transcripts. Audio never leaves your iPhone." "$PLIST"
 ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
 if [[ -d "$ICON_DIR" ]]; then
   # Remove obsolete generated icon images before writing the universal icon.

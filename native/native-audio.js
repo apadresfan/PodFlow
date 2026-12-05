@@ -27,3 +27,23 @@
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)send(async()=>{const s=await plugin.state();if(s.generation!==generation)return;readCommercialHistory(s);position=s.position;paused=s.paused;duration=s.duration||NaN;fire('timeupdate')})});
  window.PodFlowNativeAudio=target;
 })();
+
+/* Apple Speech bridge (iOS 26+): exposes the plugin's SpeechAnalyzer
+   transcription to app.js as window.PodFlowNativeSpeech. */
+(function(){
+ const plugin=window.Capacitor?.Plugins?.PodFlowAudio;
+ if(!window.Capacitor?.isNativePlatform?.()||!plugin)return;
+ let progressCb=null;
+ plugin.addListener('speechProgress',s=>{if(progressCb)progressCb(Number(s.seconds)||0)});
+ window.PodFlowNativeSpeech={
+  available:async()=>{try{return await plugin.speechAvailable()}catch{return{available:false}}},
+  writeFile:async blob=>{
+   const type=(blob.type||'').toLowerCase();const ext=type.includes('wav')?'wav':type.includes('mp4')||type.includes('m4a')?'m4a':type.includes('aac')?'aac':type.includes('ogg')?'ogg':'mp3';
+   await plugin.beginSpeechFile({ext});
+   for(let i=0;i<blob.size;i+=262144){const bytes=new Uint8Array(await blob.slice(i,i+262144).arrayBuffer());let s='';for(let k=0;k<bytes.length;k+=8192)s+=String.fromCharCode(...bytes.subarray(k,k+8192));await plugin.appendSpeechFile({data:btoa(s)})}
+   return (await plugin.finishSpeechFile()).url;
+  },
+  transcribe:async(url,onProgress)=>{progressCb=onProgress||null;try{return await plugin.transcribeFile({url})}finally{progressCb=null}},
+  removeFile:async url=>{try{await plugin.deleteSpeechFile({url})}catch{}}
+ };
+})();

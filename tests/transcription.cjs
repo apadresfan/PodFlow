@@ -402,3 +402,39 @@ test('prepNextDuringPlayback prepares the next episode only while something is p
  assert.deepEqual(calls,['nxt'],'an already-transcribed next episode is not redone');
  assert.ok(source.includes('S.current!==prepAnchorId'),'resuming the same episode does not cancel its next-episode prep');
 });
+
+test('transcribeWithApple uses the native engine when available and falls back cleanly',async()=>{
+ const c=vm.createContext({transcriptStatus(){},fmt:s=>s+'s'});
+ vm.runInContext(source.slice(source.indexOf('let appleSpeechDead'),source.indexOf('function genChunkCovered')),c);
+ c.window={};
+ assert.equal(await c.transcribeWithApple('ep',{size:10}),null,'no native bridge (web version): Whisper path');
+ let removed=null;
+ c.window={PodFlowNativeSpeech:{
+  available:async()=>({available:true}),
+  writeFile:async()=>'file:///tmp/ep.mp3',
+  transcribe:async()=>({duration:1800,lines:[{t:0,end:4.5,text:' Hello there '},{t:5,end:9,text:'Second line'}]}),
+  removeFile:async u=>{removed=u}
+ }};
+ const res=await c.transcribeWithApple('ep',{size:10});
+ assert.equal(res.duration,1800,'duration comes from the native engine');
+ assert.equal(res.lines.length,2,'timestamped lines are mapped into the transcript format');
+ assert.equal(res.lines[0].end,4.5);
+ assert.equal(removed,'file:///tmp/ep.mp3','the temp file is cleaned up');
+ c.window.PodFlowNativeSpeech.transcribe=async()=>{throw Error('unsupported')};
+ assert.equal(await c.transcribeWithApple('ep',{size:10}),null,'a native failure returns null so the caller falls back to Whisper');
+ assert.equal(await c.transcribeWithApple('ep',{size:10}),null,'after a failure the engine is not retried endlessly this session');
+});
+
+test('Apple Speech wiring: generateTranscript tries it first, Swift and facade expose it',()=>{
+ assert.ok(source.includes('const ar=await transcribeWithApple(id,blob)'),'generation attempts the Apple path');
+ assert.ok(source.includes('if(!appleDone){'),'the Whisper loop is skipped when Apple Speech succeeded');
+ assert.ok(source.includes('Transcribed with Apple Speech.'),'the transcript source is reported honestly');
+ const swift=fs.readFileSync(__dirname+'/../native/PodFlowAudioPlugin.swift','utf8');
+ assert.ok(swift.includes('SpeechTranscriber')&&swift.includes('.offlineTranscription'),'the plugin uses SpeechAnalyzer with the file-transcription preset');
+ assert.ok(swift.includes('#available(iOS 26, *)'),'the native path is gated on iOS 26');
+ assert.ok(swift.includes('"transcribeFile"')&&swift.includes('"speechAvailable"'),'the plugin methods are registered');
+ const facade=fs.readFileSync(__dirname+'/../native/native-audio.js','utf8');
+ assert.ok(facade.includes('window.PodFlowNativeSpeech'),'the JS bridge is exposed to app.js');
+ const build=fs.readFileSync(__dirname+'/../native/build-ios.command','utf8');
+ assert.ok(build.includes('NSSpeechRecognitionUsageDescription'),'the build adds the speech-recognition usage description');
+});

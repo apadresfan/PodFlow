@@ -3,6 +3,7 @@ import Capacitor
 import AVFoundation
 import MediaPlayer
 import AudioToolbox
+import Speech
 
 // Voice Boost: a shared gain cell the audio tap reads on the render thread.
 private final class BoostBox {
@@ -49,7 +50,7 @@ private func pfTapProcess(tap: MTAudioProcessingTap, numberFrames: CMItemCount, 
 public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  public let identifier = "PodFlowAudioPlugin"
  public let jsName = "PodFlowAudio"
- public let pluginMethods: [CAPPluginMethod] = ["loadAudio","playAudio","pauseAudio","seekAudio","setRate","state","beginFile","appendFile","finishFile","setMetadata","setSkips","setBoost"].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
+ public let pluginMethods: [CAPPluginMethod] = ["loadAudio","playAudio","pauseAudio","seekAudio","setRate","state","beginFile","appendFile","finishFile","setMetadata","setSkips","setBoost","speechAvailable","transcribeFile","beginSpeechFile","appendSpeechFile","finishSpeechFile","deleteSpeechFile"].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
  private let player = AVPlayer()
  private var rate: Float = 1
  private var generation = 0
@@ -62,6 +63,8 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  private var titleText = "", artistText = ""
  private var fileHandle: FileHandle?
  private var tempFile: URL?
+ private var speechHandle: FileHandle?
+ private var speechFile: URL?
  private var activeFile: URL?
  private var skips: [(Double,Double,String)] = []
  private var back: Double = 15, forward: Double = 30
@@ -134,6 +137,61 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
  @objc func state(_ call: CAPPluginCall){main{call.resolve(self.snapshot())}}
  @objc func setMetadata(_ call: CAPPluginCall){main{self.titleText=call.getString("title") ?? "PodFlow";self.artistText=call.getString("artist") ?? "";self.back=call.getDouble("back") ?? 15;self.forward=call.getDouble("forward") ?? 30;MPRemoteCommandCenter.shared().skipBackwardCommand.preferredIntervals=[NSNumber(value:self.back)];MPRemoteCommandCenter.shared().skipForwardCommand.preferredIntervals=[NSNumber(value:self.forward)];self.updateNowPlaying();call.resolve()}}
  @objc func setSkips(_ call: CAPPluginCall){main{self.skips=(call.getArray("ranges",JSObject.self) ?? []).compactMap{r in guard let a=r["start"] as? Double,let b=r["end"] as? Double,a.isFinite,b.isFinite,b>a else{return nil};return(a,b,r["kind"] as? String ?? "ad")};call.resolve()}}
+
+ // Apple Speech (iOS 26+): the system's SpeechAnalyzer transcribes a
+ // downloaded episode file in a system process — far faster than the
+ // bundled Whisper engine, and its model never counts against the app's
+ // memory. The speech file slot is separate from the playback temp file
+ // so the two never disturb each other.
+ @objc func beginSpeechFile(_ call: CAPPluginCall){main{do{try self.speechHandle?.close();if let old=self.speechFile{try? FileManager.default.removeItem(at:old)};let ext=call.getString("ext") ?? "mp3";let safe=["mp3","m4a","aac","wav","mp4","ogg"].contains(ext) ? ext:"mp3";let u=FileManager.default.temporaryDirectory.appendingPathComponent("podflow-speech-"+UUID().uuidString+"."+safe);FileManager.default.createFile(atPath:u.path,contents:nil);self.speechFile=u;self.speechHandle=try FileHandle(forWritingTo:u);call.resolve()}catch{call.reject(error.localizedDescription)}}}
+ @objc func appendSpeechFile(_ call: CAPPluginCall){main{do{guard let s=call.getString("data"),let d=Data(base64Encoded:s),let f=self.speechHandle else{call.reject("Missing file data");return};try f.write(contentsOf:d);call.resolve()}catch{call.reject(error.localizedDescription)}}}
+ @objc func finishSpeechFile(_ call: CAPPluginCall){main{do{try self.speechHandle?.close();self.speechHandle=nil;guard let u=self.speechFile else{call.reject("Missing file");return};call.resolve(["url":u.absoluteString])}catch{call.reject(error.localizedDescription)}}}
+ @objc func deleteSpeechFile(_ call: CAPPluginCall){main{guard let raw=call.getString("url"),let u=URL(string:raw),u==self.speechFile else{call.resolve();return};try? FileManager.default.removeItem(at:u);self.speechFile=nil;call.resolve()}}
+ @objc func speechAvailable(_ call: CAPPluginCall){if #available(iOS 26, *){call.resolve(["available":true])}else{call.resolve(["available":false])}}
+ @objc func transcribeFile(_ call: CAPPluginCall){
+  guard let raw=call.getString("url"),let u=URL(string:raw),u.isFileURL,u==speechFile else{call.reject("Invalid speech file");return}
+  guard #available(iOS 26, *) else{call.reject("Apple Speech needs iOS 26 or later");return}
+  Task{
+   do{
+    let authorized=await withCheckedContinuation{(cont: CheckedContinuation<Bool,Never>) in SFSpeechRecognizer.requestAuthorization{status in cont.resume(returning:status == .authorized)}}
+    guard authorized else{call.reject("Speech recognition is not authorized for PodFlow");return}
+    let out=try await self.runAppleTranscription(u)
+    call.resolve(["duration":out.0,"lines":out.1])
+   }catch{call.reject(error.localizedDescription)}
+  }
+ }
+ @available(iOS 26, *)
+ private func runAppleTranscription(_ url: URL) async throws -> (Double,[[String:Any]]) {
+  let transcriber=SpeechTranscriber(locale:Locale(identifier:"en-US"),preset:.offlineTranscription)
+  if let request=try await AssetInventory.assetInstallationRequest(supporting:[transcriber]){try await request.downloadAndInstall()}
+  let asset=AVURLAsset(url:url)
+  let dur=try await asset.load(.duration).seconds
+  let analyzer=SpeechAnalyzer(modules:[transcriber])
+  let emitProgress:(Double)->Void={sec in DispatchQueue.main.async{self.notifyListeners("speechProgress",data:["seconds":sec])}}
+  let collector=Task{() throws -> [[String:Any]] in
+   var rows:[[String:Any]]=[]
+   for try await result in transcriber.results{
+    guard result.isFinal else{continue}
+    let text=String(result.text.characters).trimmingCharacters(in:.whitespacesAndNewlines)
+    if text.isEmpty{continue}
+    var start:Double?=nil;var end:Double=0
+    for run in result.text.runs{
+     if let r=run.audioTimeRange{
+      let a=r.start.seconds,b=r.end.seconds
+      if a.isFinite&&(start==nil||a<start!){start=a}
+      if b.isFinite&&b>end{end=b}
+     }
+    }
+    guard let st=start,end>st else{continue}
+    rows.append(["t":st,"end":end,"text":text])
+    emitProgress(end)
+   }
+   return rows
+  }
+  if let last=try await analyzer.analyzeSequence(from:url){try await analyzer.finalizeAndFinish(through:last)}
+  let rows=try await collector.value
+  return (dur.isFinite ? dur : (rows.last?["end"] as? Double ?? 0),rows)
+ }
  @objc func beginFile(_ call: CAPPluginCall){main{do{try self.fileHandle?.close();if let old=self.tempFile,old != self.activeFile{try? FileManager.default.removeItem(at:old)};let ext=call.getString("ext") ?? "mp3";let safe=["mp3","m4a","aac","wav","mp4","ogg"].contains(ext) ? ext:"mp3";let u=FileManager.default.temporaryDirectory.appendingPathComponent("podflow-"+UUID().uuidString+"."+safe);FileManager.default.createFile(atPath:u.path,contents:nil);self.tempFile=u;self.fileHandle=try FileHandle(forWritingTo:u);call.resolve()}catch{call.reject(error.localizedDescription)}}}
  @objc func appendFile(_ call: CAPPluginCall){main{do{guard let s=call.getString("data"),let d=Data(base64Encoded:s),let f=self.fileHandle else{call.reject("Missing file data");return};try f.write(contentsOf:d);call.resolve()}catch{call.reject(error.localizedDescription)}}}
  @objc func finishFile(_ call: CAPPluginCall){main{do{try self.fileHandle?.close();self.fileHandle=nil;guard let u=self.tempFile else{call.reject("Missing file");return};call.resolve(["url":u.absoluteString])}catch{call.reject(error.localizedDescription)}}}
