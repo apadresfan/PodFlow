@@ -736,3 +736,47 @@ test('resolveAssociations records a readable near-miss when nothing resolves',as
  const line=vm.runInContext('assocDebug',c).lines.find(l=>l.startsWith('Ruben:'));
  assert.ok(line&&line.includes('no match')&&line.includes('Ruben Schmidt'),'the near-miss is in the diagnostics');
 });
+
+test('association scanners merge spelling variants of the same person',()=>{
+ const c=vm.createContext({});
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ // Neither spelling alone reaches two listings with a link; together they do.
+ const blocks=[
+  'Ruben Schmidt was questioned by police that night.',
+  'Rubin Schmidt and the Copsey case files were reviewed again.',
+ ];
+ assert.equal(c.assocCandidatesFromBlocks(blocks,'Ruben','Misty Copsey'),'Ruben Schmidt','split evidence combines');
+ // And inside one article: two mentions per spelling, four for the man.
+ const article='Ruben Schmidt denied it. Rubin Schmidt left town early. Misty Copsey vanished that night. Ruben Schmidt called home. Rubin Schmidt drove off.';
+ assert.equal(c.assocNameFromArticle(article,'Ruben','Misty Copsey'),'Ruben Schmidt','article counts combine across spellings');
+});
+
+test('resolveAssociations cross-checks across different preferred spellings',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const serp='<ul><li class="b_algo"><h2><a href="https://news.example/case-story">Case update</a></h2><p>Ruben Schmidt was questioned in the Copsey case.</p></li><li class="b_algo"><h2>Fair days</h2><p>Ruben worked the fair booths that summer.</p></li></ul>';
+ const article='Rubin Schmidt denied knowing her. Misty Copsey vanished that night. Rubin Schmidt left town the next day.';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:url.includes('news.example')?article:url.includes('duckduckgo')?'':serp})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ assert.ok(out.some(i=>i.name==='Rubin Schmidt'),'the article’s spelling wins when it carries the evidence');
+});
+
+test('a later all-cached pass does not erase the detailed diagnostics',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const page='<ul><li class="b_algo"><h2>Ruben Schmidt questioned</h2><p>Ruben Schmidt was questioned in the Copsey case in Puyallup.</p></li><li class="b_algo"><h2>Where is Ruben Schmidt now?</h2><p>Misty Copsey vanished in 1992 and Ruben Schmidt lived nearby.</p></li><li class="b_algo"><h2>Photos</h2><p>Photos of Ruben Schmidt from the nineties.</p></li></ul>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:page})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=()=>[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ await c.resolveAssociations(items(),'ep1');
+ await c.resolveAssociations(items(),'ep1');
+ const lines=vm.runInContext('assocDebug',c).lines;
+ assert.ok(lines.some(l=>l.includes('resolved to Ruben Schmidt')&&l.includes('Bing')),'the detailed first-pass line survives');
+});

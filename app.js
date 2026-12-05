@@ -376,9 +376,9 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v5')||'{}')}catch{assocCache={}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v6')||'{}')}catch{assocCache={}}
 let assocDebug={id:null,lines:[]};
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v5',JSON.stringify(assocCache))}catch{}}
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v6',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
@@ -415,24 +415,31 @@ function assocPairs(text){
 }
 function assocScanBlocks(blocks,firstName,primary){
  const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
- const byName=new Map();
+ // Near-spellings of the same person (Ruben/Rubin Schmidt) are one
+ // candidate with combined evidence; sources disagree on spelling too
+ // often for exact-name counting (4.0.82 testing: Diana and Randy, with
+ // stable spellings, resolved; Ruben, split across two, did not).
+ const entries=[];
  (blocks||[]).forEach((block,bi)=>{
   const seenHere=new Set();
   for(const pr of assocPairs(block)){
    if(!nearName(pr.first.toLowerCase(),firstName.toLowerCase()))continue;
    if(pr.sur===surname||ASSOC_SURNAME_BLOCKLIST.has(pr.sur))continue;
-   if(seenHere.has(pr.full))continue;seenHere.add(pr.full);
-   const cur=byName.get(pr.full)||{blocks:new Set(),linked:false};
-   cur.blocks.add(bi);
-   if(block.toLowerCase().includes(surname))cur.linked=true;
-   byName.set(pr.full,cur);
+   let e=entries.find(x=>nearName(x.firstLc,pr.first.toLowerCase())&&nearName(x.surLc,pr.sur));
+   if(!e){e={firstLc:pr.first.toLowerCase(),surLc:pr.sur,spellings:new Map(),blocks:new Set(),linked:false};entries.push(e)}
+   if(seenHere.has(e))continue;seenHere.add(e);
+   e.spellings.set(pr.full,(e.spellings.get(pr.full)||0)+1);
+   e.blocks.add(bi);
+   if(block.toLowerCase().includes(surname))e.linked=true;
   }
  });
- let name=null,best=null;const sightings=new Map();
- for(const [full,c] of byName){
-  sightings.set(full,c.blocks.size);
-  if(!best||c.blocks.size>best.blocks||(c.blocks.size===best.blocks&&c.linked&&!best.linked))best={name:full,blocks:c.blocks.size,linked:c.linked};
-  if(c.blocks.size>=2&&c.linked&&(!name||c.blocks.size>(byName.get(name)?.blocks.size||0)))name=full;
+ const canon=e=>[...e.spellings.entries()].sort((a,b)=>b[1]-a[1])[0][0];
+ let name=null,nameBlocks=0,best=null;const sightings=new Map();
+ for(const e of entries){
+  const full=canon(e);
+  sightings.set(full,e.blocks.size);
+  if(!best||e.blocks.size>best.blocks||(e.blocks.size===best.blocks&&e.linked&&!best.linked))best={name:full,blocks:e.blocks.size,linked:e.linked};
+  if(e.blocks.size>=2&&e.linked&&e.blocks.size>nameBlocks){name=full;nameBlocks=e.blocks.size}
  }
  return {name,best,sightings};
 }
@@ -466,16 +473,21 @@ function assocScanArticle(text,firstName,primary){
  const flat=String(text||'').replace(/<script[\s\S]*?<\/script>/gi,' ').replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/<[^>]+>/g,' ').replace(/&[a-z#0-9]+;/gi,' ').replace(/\s+/g,' ');
  const surname=(primary||'').split(' ').pop()?.toLowerCase()||'';
  if(!surname||!flat.toLowerCase().includes(surname))return {name:null,best:null};
- const counts=new Map();
+ const entries=[];
  for(const pr of assocPairs(flat)){
   if(!nearName(pr.first.toLowerCase(),firstName.toLowerCase()))continue;
   if(pr.sur===surname||ASSOC_SURNAME_BLOCKLIST.has(pr.sur))continue;
-  counts.set(pr.full,(counts.get(pr.full)||0)+1);
+  let e=entries.find(x=>nearName(x.firstLc,pr.first.toLowerCase())&&nearName(x.surLc,pr.sur));
+  if(!e){e={firstLc:pr.first.toLowerCase(),surLc:pr.sur,spellings:new Map(),n:0};entries.push(e)}
+  e.spellings.set(pr.full,(e.spellings.get(pr.full)||0)+1);
+  e.n++;
  }
- let name=null,best=null;
- for(const [full,n] of counts){
-  if(!best||n>best.n)best={name:full,n};
-  if(n>=3&&(!name||n>(counts.get(name)||0)))name=full;
+ const canon=e=>[...e.spellings.entries()].sort((a,b)=>b[1]-a[1])[0][0];
+ let name=null,nameN=0,best=null;
+ for(const e of entries){
+  const full=canon(e);
+  if(!best||e.n>best.n)best={name:full,n:e.n};
+  if(e.n>=3&&e.n>nameN){name=full;nameN=e.n}
  }
  return {name,best};
 }
@@ -512,11 +524,12 @@ async function resolveAssociations(items,id){
  const primary=titleNames[0]?.name||items.filter(x=>x.name.includes(' ')).sort((a,b)=>b.times.length-a.times.length)[0]?.name||'';
  if(!primary)return items;
  const runLines=[];
+ const publish=()=>{if(runLines.some(l=>!l.includes('cached'))||assocDebug.id!==id||!assocDebug.lines.length)assocDebug={id,lines:runLines.slice()}};
  let out=items;
  const done=new Set();
  for(const cand of out.filter(x=>!x.name.includes(' '))){
   if(done.has(cand.key))continue;
-  if(ASSOC_FIRSTNAME_STOP.has(cand.key)){runLines.push(cand.name+': skipped (title or filler word, not a first name)');continue}
+  if(ASSOC_FIRSTNAME_STOP.has(cand.key)){runLines.push(cand.name+': skipped (title or filler word, not a first name)');publish();continue}
   const group=out.filter(x=>!x.name.includes(' ')&&nearName(x.key,cand.key));
   group.forEach(x=>done.add(x.key));
   const total=group.reduce((n,x)=>n+x.times.length,0);
@@ -567,7 +580,11 @@ async function resolveAssociations(items,id){
        const sc=assocScanArticle(String(r?.data||''),rep.name,primary);
        if(sc.best&&(!bestArt||sc.best.n>bestArt.n))bestArt=sc.best;
        if(sc.name){full=sc.name;notes.push('resolved from a linked article');break}
-       if(sc.best&&sc.best.n>=2&&(sightings.get(sc.best.name)||0)>=1){full=sc.best.name;notes.push('resolved by cross-check (a listing plus a linked article)');break}
+       if(sc.best&&sc.best.n>=2){
+        const bn=sc.best.name.toLowerCase().split(' ');
+        const sighted=[...sightings.entries()].some(([k,c])=>c>=1&&nearName(k.split(' ')[0].toLowerCase(),bn[0])&&nearName(k.split(' ').pop().toLowerCase(),bn[bn.length-1]));
+        if(sighted){full=sc.best.name;notes.push('resolved by cross-check (a listing plus a linked article)');break}
+       }
       }catch{}
      }
      if(!full)notes.push('articles: '+opened+' opened'+(bestArt?', best "'+bestArt.name+'" x'+bestArt.n:''));
@@ -578,6 +595,7 @@ async function resolveAssociations(items,id){
   }else{
    runLines.push(rep.name+': '+(full?'cached resolution to '+full:'cached miss'));
   }
+  publish();
   if(!full||out.some(x=>x.key===full.toLowerCase()))continue;
   const times=group.flatMap(x=>x.times).sort((a,b)=>a-b);
   out=out.filter(x=>!group.includes(x));
@@ -589,7 +607,7 @@ async function resolveAssociations(items,id){
  }
  out.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
- if(runLines.some(l=>!l.includes('cached'))||assocDebug.id!==id)assocDebug={id,lines:runLines};
+ publish();
  return out;
 }
 let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v8')||'{}')}catch{imgCache={}}
