@@ -311,7 +311,7 @@ test('genChunkCovered: a 30s chunk needs both 15s halves, so old transcripts res
 test('analyzeCompletedRecord classifies ads BEFORE repair, and defers repair while an engine is busy',async()=>{
  const slice=source.slice(source.indexOf('async function analyzeCompletedRecord'),source.indexOf('async function retryTranscriptRepair'));
  const order=[];
- const c=vm.createContext({S:{current:'ep',settings:{adSkip:true}},playbackAudioKey:'k',semanticJob:null,transcriptJob:null,adScanPending:false});
+ const c=vm.createContext({S:{current:'ep',settings:{adSkip:true}},playbackAudioKey:'k',semanticJob:null,transcriptJob:null,adScanPending:false,audio:{addEventListener(){}}});
  c.loadUniversalProfile=async()=>{order.push('profile')};
  c.analyzeSemantic=()=>{order.push('semantic')};
  c.repairTranscript=()=>{order.push('repair')};
@@ -323,4 +323,43 @@ test('analyzeCompletedRecord classifies ads BEFORE repair, and defers repair whi
  await c.analyzeCompletedRecord('ep',{audioKey:'k'});
  assert.deepEqual(order,['profile','semantic'],'repair does not start while the classifier is running');
  assert.equal(c.adScanPending,true,'the deferred-scan path is armed to retry the pipeline later');
+});
+
+test('prepCandidates: Up Next first, then newest downloads; played and undownloaded excluded',()=>{
+ const c=vm.createContext({});
+ const pcStart=source.indexOf('function prepCandidates');
+ vm.runInContext(source.slice(pcStart,source.indexOf("audio.addEventListener('pause'",pcStart)),c);
+ c.S={queue:['e2','e1'],episodes:{
+   e1:{id:'e1',url:'https://x/1.mp3',date:100},e2:{id:'e2',url:'https://x/2.mp3',date:300},
+   e3:{id:'e3',url:'https://x/3.mp3',date:200},e4:{id:'e4',url:'https://x/4.mp3',date:400},
+   e5:{id:'e5',url:'',date:500}},
+  downloads:{e1:{},e2:{},e3:{},e4:{}},played:{e4:1}};
+ assert.equal(c.prepCandidates().join(','),'e2,e1,e3','queue order wins, then newest first; e4 is played, e5 is not downloaded');
+});
+
+test('prepQueue transcribes waiting downloads in order, only while paused, and stops after a failure',async()=>{
+ const c=vm.createContext({audio:{src:'',paused:true,addEventListener(){}},transcriptJob:null});
+ const pqStart=source.indexOf('let prepRunning');
+ vm.runInContext(source.slice(pqStart,source.indexOf("audio.addEventListener('pause'",pqStart)),c);
+ const store={};
+ c.S={settings:{autoPrepare:true},queue:[],episodes:{a:{id:'a',url:'https://x/a',date:2},b:{id:'b',url:'https://x/b',date:1}},downloads:{a:{},b:{}},played:{}};
+ c.storedTranscript=async id=>store[id]||null;
+ const calls=[];
+ c.generateTranscript=async id=>{calls.push(id);store[id]={complete:true,source:'AI-generated'}};
+ await c.prepQueue();
+ assert.deepEqual(calls,['a','b'],'both waiting episodes prepared, newest first');
+ calls.length=0;
+ await c.prepQueue();
+ assert.deepEqual(calls,[],'completed transcripts are skipped on the next run');
+ c.audio={src:'ep.mp3',paused:false,addEventListener(){}};
+ delete store.a;delete store.b;
+ await c.prepQueue();
+ assert.deepEqual(calls,[],'nothing is prepared while an episode is playing');
+ c.audio={src:'',paused:true,addEventListener(){}};
+ c.generateTranscript=async id=>{calls.push(id);store[id]={complete:false,source:'AI-generated'}};
+ await c.prepQueue();
+ assert.deepEqual(calls,['a'],'a prep that does not complete stops the run instead of burning through the list');
+ assert.ok(source.includes("autoPrepare:false"),'the setting exists and defaults off');
+ assert.ok(source.includes("settingCheck('Auto-download & prepare new episodes','autoPrepare')"),'the Settings toggle is wired');
+ assert.ok(source.includes('S.settings.autoPrepare&&newIds.length'),'refreshes auto-download new episodes when the setting is on');
 });
