@@ -170,7 +170,8 @@ public class PodFlowAudioPlugin: CAPPlugin, CAPBridgedPlugin {
   let dur=try await asset.load(.duration).seconds
   let analyzer=SpeechAnalyzer(modules:[transcriber])
   let collector=Task{try await self.collectSpeechLines(transcriber)}
-  let lastSample=try await analyzer.analyzeSequence(from:url)
+  let audioFile=try AVAudioFile(forReading:url)
+  let lastSample=try await analyzer.analyzeSequence(from:audioFile)
   if let lastSample{try await analyzer.finalizeAndFinish(through:lastSample)}
   let rows=try await collector.value
   var total=dur
