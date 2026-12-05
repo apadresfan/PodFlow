@@ -376,9 +376,9 @@ function anchoredMentions(lines,id){
  items.sort((a,b)=>(a.times[0]??0)-(b.times[0]??0));
  return items;
 }
-let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v6')||'{}')}catch{assocCache={}}
+let assocCache;try{assocCache=JSON.parse(localStorage.getItem('pf-assoc-v7')||'{}')}catch{assocCache={}}
 let assocDebug={id:null,lines:[]};
-function saveAssocCache(){try{localStorage.setItem('pf-assoc-v6',JSON.stringify(assocCache))}catch{}}
+function saveAssocCache(){try{localStorage.setItem('pf-assoc-v7',JSON.stringify(assocCache))}catch{}}
 // Scan one web-results page (tags stripped) for a full name for firstName
 // that is tied to the episode's main person: the name must show up at
 // least twice, at least once near the main person's surname, and must not
@@ -596,10 +596,18 @@ async function resolveAssociations(items,id){
    runLines.push(rep.name+': '+(full?'cached resolution to '+full:'cached miss'));
   }
   publish();
+  if(full){
+   // The episode keeps its own spelling of the first name; the web only
+   // supplies the surname. (4.0.83 testing resolved him as "Rueben"
+   // because a source's spelling outvoted the transcript's "Ruben", and
+   // the photo search then found a financial advisor of that name.)
+   const parts=full.split(' ');
+   if(parts.length>=2)full=rep.name+' '+parts.slice(1).join(' ');
+  }
   if(!full||out.some(x=>x.key===full.toLowerCase()))continue;
   const times=group.flatMap(x=>x.times).sort((a,b)=>a-b);
   out=out.filter(x=>!group.includes(x));
-  out.push({name:full,key:full.toLowerCase(),times,via:rep.name});
+  out.push({name:full,key:full.toLowerCase(),times,via:rep.name,assoc:primary});
   // Apply the rename to the caller's list right away, so a name resolved
   // mid-playback takes effect at its next mention instead of waiting for
   // the whole pass (later candidates can take minutes of fetching).
@@ -610,7 +618,7 @@ async function resolveAssociations(items,id){
  publish();
  return out;
 }
-let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v8')||'{}')}catch{imgCache={}}
+let imgCache;try{imgCache=JSON.parse(localStorage.getItem('pf-img-v9')||'{}')}catch{imgCache={}}
 const MUGSHOT_RE=/mug\s?shot|booking photo/;
 function mugshotHit(im){return MUGSHOT_RE.test(((im.title||'')+' '+(im.link||'')+' '+(im.full||'')).toLowerCase())}
 function otherNameIn(title,name){
@@ -687,12 +695,12 @@ function buildEpisodeInsights(record,breaks=[]){
  const names=extractMentions(lines).sort((a,b)=>((b.name.includes(' ')?1:0)-(a.name.includes(' ')?1:0))||(b.times.length-a.times.length)).filter(x=>x.name.includes(' ')||x.times.length>=5).slice(0,6).map(x=>x.name);
  return {key:record?.audioKey||'',chapters,bullets:bullets.map(b=>b.text),names,at:Date.now()};
 }
-async function imageLookup(name,allowMug=false){
- const key=name.toLowerCase()+(allowMug?':mug':'');
+async function imageLookup(name,allowMug=false,q=''){
+ const key=name.toLowerCase()+(allowMug?':mug':'')+(q?':ctx':'');
  if(key in imgCache)return imgCache[key];
  let out=null;
  try{
-  const u='https://api.openverse.org/v1/images/?page_size=8&license_type=all&q='+encodeURIComponent(name);
+  const u='https://api.openverse.org/v1/images/?page_size=8&license_type=all&q='+encodeURIComponent(q||name);
   const r=await fetch(u);const j=await r.json();
   const tokens=name.toLowerCase().split(/[^a-z0-9]+/).filter(w=>w.length>2);
   const all=(j?.results||[]).filter(x=>x&&(x.thumbnail||x.url)).map(x=>({src:x.thumbnail||x.url,full:x.url||x.thumbnail,link:x.foreign_landing_url||x.url||'',title:String(x.title||'').replace(/\s+/g,' ').trim(),credit:String(x.creator||'').replace(/\s+/g,' ').trim()}));
@@ -707,10 +715,10 @@ async function imageLookup(name,allowMug=false){
   if(images.length)out={images};
  }catch{}
  imgCache[key]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v8',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v9',JSON.stringify(imgCache))}catch{}
  return out;
 }
-async function bingImageLookup(name,loose=false,allowMug=false){
+async function bingImageLookup(name,loose=false,allowMug=false,q=''){
  try{
   const http=window.Capacitor?.Plugins?.CapacitorHttp;
   if(!http)return null;
@@ -739,7 +747,7 @@ async function bingImageLookup(name,loose=false,allowMug=false){
    }
    return images;
   };
-  const urls=['https://www.bing.com/images/search?q='+encodeURIComponent(name),'https://www.bing.com/images/async/search?q='+encodeURIComponent(name)+'&first=0&count=20'];
+  const urls=['https://www.bing.com/images/search?q='+encodeURIComponent(q||name),'https://www.bing.com/images/async/search?q='+encodeURIComponent(q||name)+'&first=0&count=20'];
   const htmls=[];let images=[];
   for(const u of urls){
    const r=await http.get({url:u,headers});htmls.push(r?.data);
@@ -772,15 +780,15 @@ function newsPhotoFromHtml(html,pageUrl,name,allowMug=false){
   return {src:img,full:img,link:pageUrl,title,credit:credit||'News photo'};
  }catch{return null}
 }
-async function newsImageLookup(name,allowMug=false){
- const cacheKey='news:'+name.toLowerCase()+(allowMug?':mug':'');
+async function newsImageLookup(name,allowMug=false,q=''){
+ const cacheKey='news:'+name.toLowerCase()+(allowMug?':mug':'')+(q?':ctx':'');
  if(cacheKey in imgCache)return imgCache[cacheKey];
  let out=null;
  try{
   const http=window.Capacitor?.Plugins?.CapacitorHttp;
   if(http){
    const headers={'User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'};
-   const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent('"'+name+'" news'),headers});
+   const sr=await http.get({url:'https://www.bing.com/search?q='+encodeURIComponent(q?q+' news':'"'+name+'" news'),headers});
    const html=String(sr?.data||'').replace(/&amp;/g,'&');
    const links=[];const seen=new Set();
    for(const m of html.matchAll(/<h2[^>]*>\s*<a[^>]+href="(https:[^"]+)"/g)){const u=m[1];if(seen.has(u)||/bing\.com|microsoft\.com|msn\.com/.test(u))continue;seen.add(u);links.push(u);if(links.length>=4)break}
@@ -793,7 +801,7 @@ async function newsImageLookup(name,allowMug=false){
   }
  }catch{}
  imgCache[cacheKey]=out;
- try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v8',JSON.stringify(imgCache))}catch{}
+ try{const ks=Object.keys(imgCache);while(ks.length>200)delete imgCache[ks.shift()];localStorage.setItem('pf-img-v9',JSON.stringify(imgCache))}catch{}
  return out;
 }
 const PERSON_RE=/\b(actor|actress|singer|rapper|author|writer|poet|politician|player|athlete|victim|murderer|killer|criminal|officer|detective|artist|musician|model|president|senator|governor|mayor|judge|lawyer|attorney|doctor|professor|scientist|activist|journalist|businessman|businesswoman|entrepreneur|comedian|soldier|priest|pastor|coach|chef|photographer|teacher|farmer|pilot|astronaut|historian|philosopher|economist|surgeon|nurse|firefighter|veteran|man|woman|boy|girl|mother|father|brother|sister|husband|wife|son|daughter|king|queen|prince|princess|emperor|pope|saint|footballer|golfer|boxer|wrestler|swimmer|runner|cyclist)\b/;
@@ -831,23 +839,32 @@ function ensureMention(it){
   try{
    const kind=await mentionKind(it.name);
    if(!mentionGateOk(kind,it.name)){mentionState.resolved.set(it.key,{rejected:true});return}
-   const data=await lookupMentionPhotos(it.name,kind);
+   const data=await lookupMentionPhotos(it.name,kind,it.assoc?it.assoc.split(' ').pop():'');
    mentionState.resolved.set(it.key,data||{images:[]});
   }catch{mentionState.resolved.set(it.key,{images:[]})}
   finally{mentionState.pending.delete(it.key)}
  })();
 }
 function mentionGateOk(kind,name){return kind==='person'||kind==='place'||(kind==='unknown'&&String(name).includes(' '))}
-async function lookupMentionPhotos(name,kind){
- let d;
- if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true);if(!d)d=await imageLookup(name);if(!d)d=await newsImageLookup(name)}
- else{d=await imageLookup(name);if(!d)d=await bingImageLookup(name,false)}
- if(!d){
-  // Nothing clean anywhere: run the chain once more allowing booking
-  // photos that name this person and nobody else (see rankMentionImages).
-  if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true,true);if(!d)d=await imageLookup(name,true);if(!d)d=await newsImageLookup(name,true)}
-  else{d=await imageLookup(name,true);if(!d)d=await bingImageLookup(name,false,true)}
+async function lookupMentionPhotos(name,kind,ctx=''){
+ const chain=async(q,mug)=>{
+  let d;
+  if(kind==='person'||kind==='unknown'){d=await bingImageLookup(name,true,mug,q);if(!d)d=await imageLookup(name,mug,q);if(!d)d=await newsImageLookup(name,mug,q)}
+  else{d=await imageLookup(name,mug,q);if(!d)d=await bingImageLookup(name,false,mug,q)}
+  return d;
+ };
+ let d=null;
+ if(ctx){
+  // A name the app resolved by association is searched with the case
+  // context first ("Ruben Schmidt Copsey"), so coverage of the case —
+  // including his booking photo — outranks a same-named stranger.
+  d=await chain(name+' '+ctx,false);
+  if(!d)d=await chain(name+' '+ctx,true);
  }
+ if(!d)d=await chain('',false);
+ // Nothing clean anywhere: run the chain once more allowing booking
+ // photos that name this person and nobody else (see rankMentionImages).
+ if(!d)d=await chain('',true);
  return d;
 }
 function updateMentionCard(){
@@ -1213,7 +1230,7 @@ async function renderMentionList(id){
   const datas=await Promise.all(batch.map(async it=>{
    const d=resolvedMap?.get(it.key);
    if(d&&!d.rejected)return d;
-   try{return await lookupMentionPhotos(it.name,await mentionKind(it.name))}catch{return null}
+   try{return await lookupMentionPhotos(it.name,await mentionKind(it.name),it.assoc?it.assoc.split(' ').pop():'')}catch{return null}
   }));
   if(detailId!==id)return;
   batch.forEach((it,i)=>{if(rows.length<30)rows.push({name:it.name,times:it.times,images:datas[i]?.images||[]})});

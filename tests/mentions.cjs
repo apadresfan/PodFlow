@@ -763,7 +763,7 @@ test('resolveAssociations cross-checks across different preferred spellings',asy
  vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
  const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
  const out=await c.resolveAssociations(items,'ep1');
- assert.ok(out.some(i=>i.name==='Rubin Schmidt'),'the article’s spelling wins when it carries the evidence');
+ assert.ok(out.some(i=>i.name==='Ruben Schmidt'),'the evidence resolves him; the displayed first name is the episode’s own spelling (4.0.84)');
 });
 
 test('a later all-cached pass does not erase the detailed diagnostics',async()=>{
@@ -779,4 +779,37 @@ test('a later all-cached pass does not erase the detailed diagnostics',async()=>
  await c.resolveAssociations(items(),'ep1');
  const lines=vm.runInContext('assocDebug',c).lines;
  assert.ok(lines.some(l=>l.includes('resolved to Ruben Schmidt')&&l.includes('Bing')),'the detailed first-pass line survives');
+});
+
+test('resolveAssociations keeps the transcript’s first-name spelling',async()=>{
+ const c=vm.createContext({});
+ c.localStorage={getItem:()=>null,setItem:()=>{}};
+ const page='<ul><li class="b_algo"><h2>Rueben Schmidt questioned</h2><p>Rueben Schmidt was questioned in the Copsey case in Puyallup.</p></li><li class="b_algo"><h2>Where is Rueben Schmidt now?</h2><p>Misty Copsey vanished in 1992 and Rueben Schmidt lived nearby.</p></li><li class="b_algo"><h2>Photos</h2><p>Photos of Rueben Schmidt from the nineties.</p></li></ul>';
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async()=>({data:page})}}}};
+ c.S={episodes:{ep1:{title:'MISSING: Misty Copsey',show:'sh1'}},shows:{sh1:{title:'Crime Junkie'}}};
+ vm.runInContext(source.slice(source.indexOf('const MENTION_STOP'),source.indexOf('let mentionState=')),c);
+ vm.runInContext(source.slice(source.indexOf('let assocCache'),source.indexOf('let imgCache')),c);
+ const items=[{name:'Ruben',key:'ruben',times:[10,20,30,40,50,60]},{name:'Misty Copsey',key:'misty copsey',times:[5]}];
+ const out=await c.resolveAssociations(items,'ep1');
+ const ruben=out.find(i=>i.via==='Ruben');
+ assert.ok(ruben,'he resolved');
+ assert.equal(ruben.name,'Ruben Schmidt','the surname comes from the web; the first name stays the episode’s');
+ assert.equal(ruben.assoc,'Misty Copsey','the item remembers its case context for photo searches');
+});
+
+test('lookupMentionPhotos searches resolved names with case context first',async()=>{
+ const c=vm.createContext({});
+ c.imgCache={};c.localStorage={getItem:()=>null,setItem:()=>{}};
+ c.fetch=async()=>({json:async()=>({results:[]})});
+ const obj=(murl,t,pu)=>`{"murl":"${murl}","turl":"${murl}?th=1","t":"${t}","purl":"${pu}"}`;
+ const advisor=obj('https://img.example/advisor.jpg','Rueben Schmidt financial advisor','https://advisor.rbcfinancialplanning.com/team');
+ const booking=obj('https://img.example/mug.jpg','Ruben Schmidt mugshot','https://news.example/ruben-story');
+ c.window={Capacitor:{Plugins:{CapacitorHttp:{get:async({url})=>({data:!url.includes('/images/')?'<html></html>':(url.includes('Copsey')?booking:advisor)})}}}};
+ vm.runInContext(source.slice(source.indexOf('function nearName'),source.indexOf('function extractMentions')),c);
+ vm.runInContext(source.slice(source.indexOf('const MUGSHOT_RE'),source.indexOf('async function imageLookup')),c);
+ vm.runInContext(source.slice(source.indexOf('async function imageLookup'),source.indexOf('function updateMentionCard')),c);
+ const withCtx=await c.lookupMentionPhotos('Ruben Schmidt','unknown','Copsey');
+ assert.ok(withCtx&&/mugshot/.test(withCtx.images[0].title),'with context, the case’s booking photo wins');
+ const plain=await c.lookupMentionPhotos('Ruben Schmidt','unknown');
+ assert.ok(plain&&/advisor/.test(plain.images[0].title),'without context, the old plain-search behavior remains as fallback');
 });
